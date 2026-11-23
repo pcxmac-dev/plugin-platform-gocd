@@ -4,9 +4,12 @@ GoCD's REST API, which the plugin reads and changes pipelines through, and the p
 GoCD's server by. Each part of each is named with what the plugin does with it, each call it makes with what it makes
 it for, and the notable calls it does not make.
 
-The cards were written on 2026-11-22 from GoCD's API reference and install guides, Microsoft's service API reference
-and systemd's documentation as they were known then, without those pages being read again (the plugin was built
-reaching no network): `LIMINAL_VENDOR_PAGES=1 pytest tests/test_apis.py` asks every address on them once."""
+Their facts were read from the makers' own pages on 2026-11-23 (VERIFIED): GoCD's API reference and its source
+(gocd/api.go.cd: each API's Accept version, the dashboard's, the version's and the pipelines' calls; the server's own
+for who may read its version and what a token sent to a GoCD without security is answered), GoCD's install guides,
+Microsoft's service pages (the service manager's access rights, GetServiceKeyNameW) and systemd's (the unit load path,
+its generators, sd_booted, control groups). `LIMINAL_VENDOR_PAGES=1 pytest tests/test_apis.py` asks every address on
+them once."""
 from __future__ import annotations
 
 from liminal_libs.sources.apis import Api, Area, Call, Link
@@ -14,7 +17,7 @@ from liminal_libs.sources.apis import Api, Area, Call, Link
 from . import finders
 from .server import ACCEPT, VERSIONS
 
-VERIFIED = "2026-11-22"
+VERIFIED = "2026-11-23"
 REST = "GoCD API"
 HERE = "Windows' service manager and systemd"
 
@@ -33,15 +36,18 @@ GOCD_API = Api(
     about=("GoCD's REST API, which its server answers under /go/api: its pipelines and their runs, stages and jobs, "
            "its agents, materials, environments and configuration, its users and roles, its plugins, backups and "
            "the server itself. Each API is versioned by its Accept header (application/vnd.go.cd.vN+json). The "
-           "plugin reads the server's version, the dashboard (every pipeline with its latest run) and the agents, "
-           "and schedules, pauses and unpauses a pipeline once the platform's page confirms it."),
+           "plugin reads the server's version, the dashboard (the pipelines of the user's Default view, each with "
+           "its latest run) and the agents, and schedules, pauses and unpauses a pipeline once the platform's page "
+           "confirms it."),
     base="GOCD_URL: http://127.0.0.1:8153/go unless set (plain http to this machine alone, https to another)",
     version=(f"the versioned Accept headers the plugin sends: {_accept('version')} for the version and the pipelines' "
              f"changes, {_accept('dashboard')} for the dashboard, {_accept('agents')} for the agents; a GoCD without "
              "one answers 404, said on the page"),
     auth=("a personal access token (GOCD_TOKEN, made in GoCD's user menu: Personal Access Tokens) sent as "
-          "Authorization: Bearer; none where GoCD has no security set up. GoCD also takes a user's name and password "
-          "(basic authentication), which the plugin never asks for. Every POST carries X-GoCD-Confirm: true"),
+          "Authorization: Bearer with the asks that need a user; the version, which GoCD gives anyone, is asked "
+          "without it. None where GoCD has no security set up: such a GoCD refuses any token (401, \"security has "
+          "been disabled on this server\"). GoCD also takes a user's name and password (basic authentication), which "
+          "the plugin never asks for. Every POST carries X-GoCD-Confirm: true"),
     limits=("none published: the server is the user's own; the plugin asks only when its page does, and keeps what it "
             "read 30 s"),
     costs="nothing: GoCD is free and open source (Apache License 2.0)",
@@ -57,11 +63,13 @@ GOCD_API = Api(
         Link("gocd/api.go.cd (the API reference's source)", "https://github.com/gocd/api.go.cd", "source"),
     ),
     areas=(
-        Area("Version", "the server's version, build and commit", _API + "#version",
-             covered="the server's version on the page, and whether GoCD answers and lets the plugin in"),
-        Area("Dashboard", "every pipeline the user may see, by group, each with its pause, its lock and its latest "
-                          "runs with their stages", _API + "#dashboard",
-             covered="the Pipelines table: each pipeline's group, latest run, stages and state"),
+        Area("Version", "the server's version, build and commit, given to anyone (no sign-in)", _API + "#version",
+             covered="the server's version on the page, and whether GoCD answers at its address"),
+        Area("Dashboard", "the pipelines of the user's Default dashboard view (one hidden from it in GoCD is left "
+                          "out), by group, each with its pause, its lock and its latest runs with their stages",
+             _API + "#dashboard",
+             covered=("the Pipelines table: each pipeline's group, latest run, stages and state; and whether GoCD "
+                      "lets the plugin in (the first ask that needs a user)")),
         Area("Agents", "the agents: their hosts, systems, states, resources and environments; each enabled, disabled "
                        "or removed", _API + "#agents",
              covered="the Agents table: each agent's host, system, state and what it builds"),
@@ -96,10 +104,13 @@ GOCD_API = Api(
         Area("Feeds", "the pipelines' and stages' feeds, as Atom XML"),
     ),
     calls=(
-        Call("GET /go/api/version", f"the server's version ({_accept('version')})", "Version",
-             used="the server's version, and whether GoCD answers and lets the plugin in", docs=_API + "#version"),
-        Call("GET /go/api/dashboard", f"every pipeline with its latest runs and their stages ({_accept('dashboard')})",
-             "Dashboard", used="the Pipelines table", docs=_API + "#dashboard"),
+        Call("GET /go/api/version", f"the server's version ({_accept('version')}), given to anyone", "Version",
+             used="the server's version, and whether GoCD answers at its address: asked without the token",
+             docs=_API + "#version"),
+        Call("GET /go/api/dashboard",
+             (f"the pipelines of the user's Default dashboard view with their latest runs and their stages "
+              f"({_accept('dashboard')}); 202 while GoCD still builds it, after it starts"),
+             "Dashboard", used="the Pipelines table, and whether GoCD lets the plugin in", docs=_API + "#dashboard"),
         Call("GET /go/api/agents", f"every agent ({_accept('agents')})", "Agents", used="the Agents table",
              docs=_API + "#agents"),
         Call("POST /go/api/pipelines/{pipeline_name}/schedule",
@@ -139,7 +150,8 @@ HERE_API = Api(
            f"group (processes in it: the service runs), {finders.LINUX_FOLDER} and {finders.INIT_SCRIPT}."),
     base="advapi32.dll (Windows); systemd's unit folders and /sys/fs/cgroup (Linux)",
     version="the Win32 service API; systemd's unit search path and its control groups' layout (cgroup v2, hybrid, v1)",
-    auth="none: any user may ask the service manager for a service's state, and read these files",
+    auth=("none: a user signed in here may connect to the service manager and, by a service's default security, read "
+          "its state (a service that does not let them is said so), and read these files"),
     limits="", costs="",
     links=(
         Link("Services (Win32)", _WIN + "services/services", "docs"),
@@ -154,8 +166,9 @@ HERE_API = Api(
         Area("Services", "the Windows services: their names, display names and states", _WIN + "services/services",
              covered=f"whether the service {finders.SERVICE} is there, and its state"),
         Area("Service control", "a Windows service started, stopped or paused, its configuration changed"),
-        Area("Unit files", "systemd's units, each by its file in systemd's search path", _SYSTEMD + "systemd.unit.html",
-             covered=f"whether {finders.UNIT} is installed"),
+        Area("Unit files", "systemd's units, each by its file in systemd's search path (its generators' folders among "
+                           "them: an init script systemd runs is a unit there)", _SYSTEMD + "systemd.unit.html",
+             covered=f"whether {finders.UNIT} is installed, or made of GoCD's init script"),
         Area("Control groups", "each running unit's processes, in its group under system.slice",
              "https://systemd.io/CGROUP_DELEGATION/",
              covered=f"whether {finders.UNIT} runs: its group holds a process"),

@@ -2,13 +2,15 @@
 starting anything (no process, no window, nothing sent); and how to install it where it is not.
 
 - Windows: the service GoCD's installer makes (Go Server), asked of the service manager by its name or its display
-  name (advapi32's OpenSCManagerW, OpenServiceW, GetServiceKeyNameW and QueryServiceStatus, which any user may ask),
+  name (advapi32's OpenSCManagerW, OpenServiceW, GetServiceKeyNameW and QueryServiceStatus, which a user signed in
+  here may ask, by a service's default security),
   and the folder it installs into (%ProgramFiles%\\Go Server).
-- Linux: systemd's unit go-server.service (its unit file in one of systemd's folders), the folder GoCD's packages
-  install into (/usr/share/go-server) and their init script (/etc/init.d/go-server). The unit's state is read from
-  systemd's control groups, so systemctl is never run: while systemd runs this system (/run/systemd/system is there,
-  sd_booted's own test), a service that runs has its group under system.slice, holding its processes, and one that
-  does not has none.
+- Linux: systemd's unit go-server.service (its unit file in one of systemd's folders, its generators' among them: an
+  init script systemd runs, through its SysV generator before systemd 258, is a unit in /run/systemd/generator.late),
+  the folder GoCD's packages install into (/usr/share/go-server) and their init script (/etc/init.d/go-server). The
+  unit's state is read from systemd's control groups, so systemctl is never run: while systemd runs this system
+  (/run/systemd/system is there, sd_booted's own test), a service that runs has its group under system.slice, holding
+  its processes, and one that does not has none. An init script no unit stands for has no state read.
 - Anywhere else nothing is looked for: GoCD's address alone says whether it is there.
 
 `Finder` takes stand-ins for all of it (a test's): the system, the environment, whether a path is there, a small
@@ -28,8 +30,11 @@ SERVICE = "Go Server"  # the Windows service GoCD's installer makes, by its name
 FOLDER = "Go Server"  # the folder it installs into, under Program Files
 PROGRAM_FILES = ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")  # Windows' variables naming Program Files
 UNIT = "go-server.service"  # systemd's unit GoCD's Linux packages run the server as
-UNIT_DIRS = ("/etc/systemd/system", "/run/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system",
-             "/lib/systemd/system")  # where systemd reads a system unit's file, the user's own first
+# where systemd reads a system unit's file, in its own order (systemd.unit: an earlier one wins), its generators'
+# folders among them: /run/systemd/generator.late holds the unit its SysV generator makes of an init script
+UNIT_DIRS = ("/run/systemd/generator.early", "/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator",
+             "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/run/systemd/generator.late",
+             "/lib/systemd/system")
 LINUX_FOLDER = "/usr/share/go-server"  # where GoCD's deb and rpm packages install the server
 INIT_SCRIPT = "/etc/init.d/go-server"
 SYSTEMD = "/run/systemd/system"  # there while systemd runs this system
@@ -81,7 +86,8 @@ class Install:
             if self.system not in ("windows", "linux"):
                 return f"not looked for on {self.system}: its address alone says whether GoCD is there"
             return "no" + (f" ({self.note})" if self.note else "")
-        where = [x for x in (self.unit_file, self.folder if self.service or self.init_script else "") if x]
+        where = [x for x in (self.unit_file, self.init_script if self.service else "",
+                             self.folder if self.service or self.init_script else "") if x]
         said = f"yes: {self.how}" + (f" ({', '.join(where)})" if where else "")
         if self.system == "windows" and not self.service and not self.note:
             said += f", with no service {SERVICE}"
@@ -225,8 +231,10 @@ HOW = (
     ("Windows", ("GoCD's server installer for Windows, from its downloads; it bundles the Java it runs on, makes the "
                  "service Go Server in %ProgramFiles%\\Go Server, and answers at http://127.0.0.1:8153/go"),
      f"{DOWNLOADS} · {WINDOWS_GUIDE}"),
-    ("Debian, Ubuntu", ("GoCD's apt repository, then its go-server package (apt-get install go-server), which runs as "
-                        "go-server.service; the guide gives the repository's line and its signing key"), LINUX_GUIDE),
-    ("Fedora, RHEL", ("GoCD's rpm repository, then its go-server package (yum install go-server), which runs as "
-                      "go-server.service; the same guide gives the repository"), LINUX_GUIDE),
+    ("Debian, Ubuntu", ("GoCD's apt repository, then its go-server package (sudo apt-get install --install-recommends "
+                        "go-server: the recommends bring the Java it runs on), which runs as go-server.service; the "
+                        "guide gives the repository's line and its signing key"), LINUX_GUIDE),
+    ("Fedora, RHEL", ("GoCD's rpm repository, then its go-server package (sudo dnf install -y "
+                      "--setopt=install_weak_deps=true go-server: its weak dependencies bring the Java it runs on), "
+                      "which runs as go-server.service; the same guide gives the repository"), LINUX_GUIDE),
 )

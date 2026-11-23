@@ -9,7 +9,8 @@ only whether it is set.
   own port; without a path, /go. Plain http goes to this machine alone: the token and everything GoCD answers would
   cross the network readable, so another machine's GoCD is asked over https (a reverse proxy before it).
 - GOCD_USER: the GoCD user the token was made for, said on the page; the token alone signs in.
-- GOCD_TOKEN: a personal access token made in GoCD, which takes it as a bearer token (Authorization: Bearer)."""
+- GOCD_TOKEN: a personal access token made in GoCD, which takes it as a bearer token (Authorization: Bearer). A GoCD
+  without security takes none: it refuses any token (401), so it is left unset there."""
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +38,7 @@ KEYS = (
                  "signs in)")),
     KeyVar(TOKEN, label="Personal access token",
            hint=("a personal access token made in GoCD (your user menu: Personal Access Tokens), sent as a bearer "
-                 "token; a GoCD without security asks for none")),
+                 "token; a GoCD without security asks for none, and refuses one (401): leave it unset there")),
 )
 NAMES = tuple(k.name for k in KEYS)
 
@@ -78,6 +79,17 @@ def address(typed) -> str:
                          "could be read on the way, so nothing is asked; give GoCD's https address (a reverse proxy "
                          "before it), or this machine's GoCD")
     return url
+
+
+def here(url: str) -> bool:
+    """Whether an address (address()'s) is this machine's: where installing GoCD is the way to have it answer. True
+    for none (nothing is asked)."""
+    if not url:
+        return True
+    try:
+        return is_local(parse_address(url, DEFAULT_PORT)[0])
+    except ValueError:
+        return True
 
 
 def parse(values: Mapping[str, str]) -> Config:

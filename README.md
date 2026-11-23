@@ -14,26 +14,37 @@ icon is named `gocd`.
 
 - **Whether GoCD is here** (`finders.py`), starting nothing to look: on Windows the service GoCD's installer makes,
   Go Server, asked of the service manager by its name or its display name (its state: running, stopped …), and the
-  folder `%ProgramFiles%\Go Server`; on Linux systemd's `go-server.service` (its unit file in systemd's folders, its
-  state from systemd's control groups, so `systemctl` is never run), `/usr/share/go-server` and
-  `/etc/init.d/go-server`. Elsewhere nothing is looked for: GoCD's address alone says whether it is there.
-- **GoCD at its address** (`server.py`, through the library's `Endpoint`): its version (`GET /go/api/version`), then,
-  once GoCD lets the plugin in (with the token, or asking for none: a GoCD without security), its pipelines (`GET
-  /go/api/dashboard`: each one's group, its latest run and that run's stages, paused or locked) and its agents (`GET
-  /go/api/agents`: host, system, state, free or building and what). One GET of each, each with GoCD's versioned Accept
-  header, a short wait and no retry; what was read is kept 30 s (the page asks every few seconds; a change reads again
-  at once; Read again asks now). Plain http goes to this machine alone (https to another), no redirect is followed (one
-  is said, with where it pointed, and that address never asked), and a failure is said in words on the page.
-- **The changes**, each through a form the page confirms first: a pipeline run now (`POST
-  /go/api/pipelines/{name}/schedule`), paused with a cause (`…/pause`) or unpaused (`…/unpause`), each sent once with
-  `X-GoCD-Confirm: true`; GoCD's refusal (a paused pipeline, one already paused) is said in its own words. A button
-  GoCD gives the user no right to is drawn disabled, saying so.
-- **How to install it**, where GoCD is not here and nothing answers: the Windows installer from GoCD's downloads (it
-  bundles the Java it runs on), GoCD's apt or rpm repository on Linux, each with its page. This release installs,
-  starts and stops nothing.
+  folder `%ProgramFiles%\Go Server`; on Linux systemd's `go-server.service` (its unit file in systemd's folders, the
+  generators' among them, so an init script systemd runs is found as its unit; its state from systemd's control
+  groups, so `systemctl` is never run), `/usr/share/go-server` and `/etc/init.d/go-server`. Elsewhere nothing is looked
+  for: GoCD's address alone says whether it is there.
+- **GoCD at its address** (`server.py`, through the library's `Endpoint`): its version (`GET /go/api/version`), which
+  GoCD gives anyone, so it is asked without the token and the token goes nowhere before GoCD has answered as GoCD;
+  then its pipelines (`GET /go/api/dashboard`: those of the user's Default dashboard view, a pipeline hidden from it in
+  GoCD not listed; each one's group, its latest run and that run's stages, paused or locked), the first read that
+  needs a user, so its answer says whether GoCD lets the plugin in (with the token, or asking for none: a GoCD without
+  security); and its agents (`GET /go/api/agents`: host, system, state, free or building and what). One GET of each,
+  each with GoCD's versioned Accept header, a short wait and no retry; what was read is kept 30 s (the page asks every
+  few seconds; a change reads again at once, a read begun before it kept by no one; Read again asks now), 5 s while
+  GoCD still builds its dashboard after it starts (its 202, said in its words). A second asker waits 5 s at most for a
+  read under way, then is answered with what was read last. The dashboard is read up to 16 MB (some four thousand
+  pipelines; a table shows its first 200 rows), and a larger one is said so. Plain http goes to this machine alone
+  (https to another), no redirect is followed (one is said, with where it pointed, the token taken out of it, and that
+  address never asked), and a failure is said in words on the page.
+- **The changes**, each through a form the page confirms first, and asked from that page alone (`PAGE_ONLY_HOOKS`:
+  another plugin's ask is refused): a pipeline run now (`POST /go/api/pipelines/{name}/schedule`), paused with a cause
+  (`…/pause`) or unpaused (`…/unpause`), each sent once with `X-GoCD-Confirm: true`; GoCD's refusal (a paused pipeline,
+  one already paused) is said in its own words. A button GoCD gives the user no right to is drawn disabled, saying so.
+- **How to install it**, where GoCD is not here and nothing answers at this machine's address: the Windows installer
+  from GoCD's downloads (it bundles the Java it runs on), GoCD's apt or rpm repository on Linux with the guide's own
+  commands (`apt-get install --install-recommends go-server`, `dnf install -y --setopt=install_weak_deps=true
+  go-server`: what brings the Java), each with its page. For an address on another machine the page says why nothing
+  answers there instead (a certificate this machine does not trust, a name it does not find, no answer in time). This
+  release installs, starts and stops nothing.
 
 It is valid when GoCD answers and lets it in. Otherwise the page says why: not installed (and how to install it), its
-service stopped (and how to start it), GoCD asking who you are (set `GOCD_TOKEN`), a token refused, an API this GoCD
+service stopped (and how to start it), GoCD asking who you are (set `GOCD_TOKEN`), a token refused, a GoCD without
+security refusing any token (remove `GOCD_TOKEN`), something before GoCD refusing even its version, an API this GoCD
 does not have at the version asked, a redirect not followed.
 
 ## Its settings
@@ -45,7 +56,8 @@ Read through the login the platform lends it, never kept in a file; the token is
   address (a reverse proxy before it).
 - `GOCD_USER` (optional): the GoCD user the token was made for, said on the page.
 - `GOCD_TOKEN`: a personal access token made in GoCD (your user menu: Personal Access Tokens), sent as
-  `Authorization: Bearer`. A GoCD without security asks for none.
+  `Authorization: Bearer` with the asks that need a user. A GoCD without security asks for none, and refuses one
+  (401): leave it unset there.
 
 ## Its API
 
@@ -54,23 +66,29 @@ What it attaches to, as its page shows it (plugin API 2.2: `apis.py`):
 - **GoCD API**: GoCD's REST API, its [reference](https://api.gocd.org/current/) and
   [documentation](https://docs.gocd.org/current/): its parts (version, dashboard, agents, pipelines and authentication
   used; pipeline and stage instances, jobs, materials, configuration, users, backups and the rest not), the calls it
-  makes with the Accept header each is sent with, and the notable ones it does not make.
+  makes with the Accept header each is sent with (the version without the token, the dashboard as what says whether
+  GoCD lets the plugin in), and the notable ones it does not make.
 - **Windows' service manager and systemd**: the service manager's calls that find Go Server, and systemd's unit files
   and control groups.
 
-The cards were written without their pages being read again (the plugin was built reaching no network):
-`LIMINAL_VENDOR_PAGES=1 pytest tests/test_apis.py` asks every address once. `api_facts()` says what it learned while
-it ran, asking nothing: GoCD's version and address, whether and how it let the plugin in, the requests made and the last
-answer, what GoCD said of an API version it retires (its `X-GoCD-API-*` headers), where GoCD was found here.
+Their facts were read from the makers' own pages on 2026-11-23 (GoCD's API reference and its source, its install
+guides, Microsoft's service pages, systemd's): `LIMINAL_VENDOR_PAGES=1 pytest tests/test_apis.py` asks every address
+once. `api_facts()` says what it learned while it ran, asking nothing: GoCD's version and address, whether and how it
+let the plugin in, the requests made and the last answer, what GoCD said of an API version it retires (its
+`X-GoCD-API-*` headers), where GoCD was found here.
 
 ## Its hooks
 
 `present` (installed here, or answering at its address), `status` (the summary, the facts, `tables`, `forms`,
 `actions`), `refresh()` (GoCD asked again now), `schedule(pipeline)`, `pause(pipeline, reason)` and
-`unpause(pipeline)`.
+`unpause(pipeline)`; the last three are asked from its page alone (`PAGE_ONLY_HOOKS`, read by liminal-libs 1.66.0 and
+later).
 
 ## Its tests
 
 `python -m pytest -q`: GoCD is a stand-in (`tests/stand_ins.py`, answering as GoCD's API reference documents, at the
-versions the plugin asks for), and so is this machine (the finder's stand-ins); a process, a connection or a name's
-lookup is refused. On Windows one test reads the real service manager (a service's state, read only).
+versions the plugin asks for, and letting in whom GoCD's own filters let in), and so is this machine (the finder's
+stand-ins). While a test runs an audit hook refuses a process started, a connection made or a name looked up, by any
+of Python's ways to: its refusal is a BaseException no `except Exception` swallows, and the test fails at its end
+whatever caught it (`tests/test_guard.py`). On Windows one test reads the real service manager (a service's state, by
+its name and its display name, read only).

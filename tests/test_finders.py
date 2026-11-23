@@ -4,6 +4,7 @@ go-server.service with its state from systemd's control groups, GoCD's Linux fol
 where nothing is looked for; present() says so without asking GoCD anything."""
 from __future__ import annotations
 
+import ctypes
 import os
 
 import pytest
@@ -75,6 +76,22 @@ def test_on_linux_without_systemd_its_state_is_not_known():
     assert i.installed and i.state == "" and "systemd does not run this system" in i.note
 
 
+def test_on_linux_an_init_script_systemd_runs_is_the_unit_its_generator_made():
+    """GoCD's install made only its init script (systemd not running yet, as in a WSL distribution before it is turned
+    on); systemd now runs it as go-server.service, the unit its SysV generator writes to generator.late: found as that
+    unit, its state read from its control group."""
+    late = "/run/systemd/generator.late/go-server.service"
+    files = {"/etc/init.d/go-server", "/usr/share/go-server", "/run/systemd/system", late}
+    i = finder("linux", files, reads={PROCS: "812\n"}).find()
+    assert (i.service, i.unit_file, i.init_script, i.state) == ("go-server.service", late, "/etc/init.d/go-server",
+                                                                "running")
+    assert i.line() == f"yes: systemd's go-server.service ({late}, /etc/init.d/go-server, /usr/share/go-server)"
+    assert finder("linux", files).find().state == "stopped"
+    # no unit made of it (a systemd that runs no init script, as from systemd 258): its state is not known
+    i = finder("linux", {"/etc/init.d/go-server", "/run/systemd/system"}).find()
+    assert (i.installed, i.service, i.state) == (True, "", "")
+
+
 def test_on_linux_its_folder_or_its_init_script_alone():
     i = finder("linux", {"/usr/share/go-server"}).find()
     assert (i.installed, i.service, i.state, i.how) == (True, "", "", "the folder /usr/share/go-server")
@@ -103,8 +120,9 @@ def test_present_when_not_installed_is_whether_gocd_answers_at_its_address():
     gocd = FakeGocd()
     assert plugin(gocd).present() is True
     assert {r.host for r in gocd.asked} == {"127.0.0.1:8153"} and gocd.asked[0].path == "/go/api/version"
-    refused = FakeGocd(token="another")  # it answers, and asks for a token: GoCD is there
-    assert plugin(refused).present() is True and len(refused.asked) == 1
+    refused = FakeGocd(token="another")  # it answers, and refuses the token: GoCD is there
+    assert plugin(refused).present() is True and [r.path for r in refused.asked] == ["/go/api/version",
+                                                                                      "/go/api/dashboard"]
     offline = FakeGocd(offline=True)
     assert plugin(offline).present() is False and len(offline.asked) == 1
 
@@ -118,11 +136,33 @@ def test_a_finder_that_fails_is_said_and_nothing_found():
     assert st["present"] is False and "could not be read: RuntimeError: no" in st["installed"]
 
 
+def _display_name(service: str) -> str:
+    """A service's display name as this Windows says it, in its own language (GetServiceDisplayNameW: read only)."""
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    adv.OpenSCManagerW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    adv.OpenSCManagerW.restype = ctypes.c_void_p
+    adv.GetServiceDisplayNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                                           ctypes.POINTER(ctypes.c_uint32)]
+    adv.CloseServiceHandle.argtypes = [ctypes.c_void_p]
+    manager = adv.OpenSCManagerW(None, None, finders.SC_MANAGER_CONNECT)
+    assert manager, ctypes.get_last_error()
+    try:
+        size = ctypes.c_uint32(finders.KEY_CHARS)
+        name = ctypes.create_unicode_buffer(finders.KEY_CHARS)
+        assert adv.GetServiceDisplayNameW(manager, service, name, ctypes.byref(size)), ctypes.get_last_error()
+        return name.value
+    finally:
+        adv.CloseServiceHandle(manager)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows' service manager")
 def test_the_service_manager_is_read_for_real():
-    """Read only: the service manager says a service's state (RpcSs runs on every Windows) and that a name is no
-    service's; nothing is started, nothing changed."""
+    """Read only: the service manager says a service's state (RpcSs runs on every Windows), by its name and by its
+    display name ("Remote Procedure Call (RPC)" in English: GoCD's installer names its service by one or the other),
+    and that a name is no service's; nothing is started, nothing changed."""
     assert finders.windows_service("RpcSs") == "running"
+    display = _display_name("RpcSs")
+    assert display and display != "RpcSs" and finders.windows_service(display) == "running"
     assert finders.windows_service("Liminal no such service 4f1c") is None
 
 

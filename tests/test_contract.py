@@ -41,6 +41,19 @@ def test_its_hooks_are_the_machine_kinds_and_its_own():
     assert not p.gives("setup") and not p.gives("run") and not p.gives("instances")
 
 
+def test_its_changes_are_asked_from_its_page_alone():
+    """Its three changes are page-only (PAGE_ONLY_HOOKS, liminal-libs 1.66.0's apps/asking.py): another plugin's ask
+    of one (an AI harness, a protocol plugin passing on an agent's call) is refused, the page's is taken; its read is
+    anyone's."""
+    asking = pytest.importorskip("liminal_libs.apps.asking")
+    p = module.MACHINE
+    assert p.PAGE_ONLY_HOOKS == ("schedule", "pause", "unpause")
+    for change in p.PAGE_ONLY_HOOKS:
+        assert asking.refusal(p, change, "a-harness") and asking.refusal(p, change, None)
+        assert asking.refusal(p, change, asking.PAGE) == ""
+    assert asking.refusal(p, "refresh", "a-harness") == asking.refusal(p, "status", "a-harness") == ""
+
+
 def test_its_settings_are_declared_as_the_login_keeps_them():
     names = [k.name for k in module.MACHINE.keys]
     assert names == ["GOCD_URL", "GOCD_USER", "GOCD_TOKEN"] and all(refusal(n) is None for n in names)

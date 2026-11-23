@@ -73,6 +73,18 @@ def test_the_gocd_card_names_every_call_the_plugin_makes_and_no_other():
         assert f"application/vnd.go.cd.v{n}+json" in rest.version, api
 
 
+def test_the_gocd_card_says_which_call_lets_the_plugin_in():
+    """GoCD gives its version to anyone: the card says the version is asked without the token, and that the dashboard
+    (the pipelines of the user's Default view) is what says whether GoCD lets the plugin in."""
+    rest = card(cards.REST)
+    version, dashboard = named(rest, "GET", "/go/api/version"), named(rest, "GET", "/go/api/dashboard")
+    assert "lets the plugin in" not in version.used and "without the token" in version.used
+    assert "lets the plugin in" in dashboard.used and "Default dashboard view" in dashboard.about
+    areas = {a.name: a for a in rest.areas}
+    assert "lets the plugin in" not in areas["Version"].covered and "Default dashboard view" in areas["Dashboard"].about
+    assert "refuses any token" in rest.auth
+
+
 def test_the_finder_card_names_the_service_manager_calls_its_code_makes():
     here = card(cards.HERE)
     source = inspect.getsource(finders.windows_service)

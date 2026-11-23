@@ -1,12 +1,15 @@
 """GoCD and this machine as stand-ins. `FakeGocd` is the Endpoint's transport: it answers each of GoCD's APIs the plugin
 asks at the version it was written for, as GoCD's API reference documents the answers (tests/data holds them, written in
-that shape: no GoCD runs here to record them from); a request naming another version finds no API (404, as GoCD
-answers), a secured one without the token is refused (401), and every request is kept as it came. `finder` makes the
-finder's stand-ins: nothing of this machine is looked at."""
+that shape: no GoCD runs here to record them from), and lets in whom GoCD's own filters let in: its version to anyone;
+a secured one refuses every other ask without the token, and a wrong token on any (401); one without security refuses
+any token, its version's ask too (401, in GoCD's words). A request naming another version finds no API (404, as GoCD
+answers), and every request is kept as it came. `finder` makes the finder's stand-ins: nothing of this machine is
+looked at."""
 from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,8 +24,14 @@ DATA = Path(__file__).parent / "data"
 TOKEN = "gocd-pat-7f3c9a1e5b2d4c6a8e0f1a2b3c4d5e6f"  # a stand-in's personal access token
 URL = "http://127.0.0.1:8153/go"
 READS = {"/go/api/version": 1, "/go/api/dashboard": 4, "/go/api/agents": 7}  # each read's path and its version
+ANYONE = {"/go/api/version"}  # what GoCD answers whoever asks (its AuthorizeFilterChain's allowAllAccessFilter)
 CHANGE = re.compile(r"^/go/api/pipelines/([^/]+)/(schedule|pause|unpause)$")
 NOWHERE = {"message": "The url you are trying to reach appears to be incorrect."}  # GoCD's 404
+NOT_SIGNED_IN = {"message": "You are not authenticated!"}  # a secured GoCD's 401 to an ask without credentials
+BAD_TOKEN = {"message": "Invalid Personal Access Token."}  # its 401 to a token it does not know
+# a GoCD without security, to any bearer token (its AccessTokenAuthenticationFilter), on every API
+UNSECURED = {"message": "Bearer authentication credentials are not required, since security has been disabled on this "
+                        "server."}
 
 
 def recorded(name: str):
@@ -55,8 +64,9 @@ class Request:
 
 
 class FakeGocd:
-    """GoCD's server (the module's docstring): `secured` asks for `token` as a bearer token, `offline` answers nothing
-    (nothing listens), `answers` holds a test's own answers by (method, path), given before any other."""
+    """GoCD's server (the module's docstring): `secured` asks for `token` as a bearer token (its version excepted),
+    else takes none; `offline` answers nothing (nothing listens); `answers` holds a test's own answers by (method,
+    path), given before any other."""
 
     def __init__(self, token: str = TOKEN, secured: bool = True, offline: bool = False):
         self.token, self.secured, self.offline = token, secured, offline
@@ -67,7 +77,25 @@ class FakeGocd:
         pipelines = self.data["/go/api/dashboard"]["_embedded"]["pipelines"]
         self.pipelines = {p["name"] for p in pipelines}
         self.paused = {p["name"] for p in pipelines if p["pause_info"]["paused"]}
+        self.causes: dict[str, str] = {}  # a pause's cause by pipeline, as the changes gave it
         self.scheduled: list[str] = []
+
+    def dashboard(self) -> dict:
+        """The dashboard as GoCD shows it now: each pipeline paused or not as the changes left it (by admin, the
+        token's user, with the cause given)."""
+        data = self.data["/go/api/dashboard"]
+        pipelines = data["_embedded"]["pipelines"]
+
+        def now(p: dict) -> dict:
+            paused = p["name"] in self.paused
+            if paused == bool(p["pause_info"]["paused"]):
+                return p
+            info = {"paused": paused, "paused_by": "admin" if paused else None,
+                    "pause_reason": self.causes.get(p["name"]) if paused else None,
+                    "paused_at": "2026-11-23T10:00:00Z" if paused else None}
+            return {**p, "pause_info": info}
+
+        return {**data, "_embedded": {**data["_embedded"], "pipelines": [now(p) for p in pipelines]}}
 
     def __call__(self, method, url, headers, body, timeout, stream):
         request = Request(method, url, {str(k).lower(): str(v) for k, v in headers.items()}, body)
@@ -84,12 +112,17 @@ class FakeGocd:
     def _answer(self, r: Request) -> tuple[int, dict, object]:
         if (r.method, r.path) in self.answers:
             return self.answers[(r.method, r.path)]
-        if self.secured and r.header("authorization") != f"Bearer {self.token}":
-            return 401, {"WWW-Authenticate": 'Basic realm="GoCD"'}, {"message": "You are not authenticated!"}
+        bearer = r.header("authorization")
+        if bearer and not self.secured:
+            return 401, {}, UNSECURED
+        if self.secured and bearer and bearer != f"Bearer {self.token}":
+            return 401, {}, BAD_TOKEN
+        if self.secured and not bearer and not (r.method == "GET" and r.path in ANYONE):
+            return 401, {"WWW-Authenticate": 'Basic realm="GoCD"'}, NOT_SIGNED_IN
         if r.method == "GET" and r.path in READS:
             if r.header("accept") != f"application/vnd.go.cd.v{READS[r.path]}+json":
                 return 404, {}, NOWHERE
-            return 200, {}, self.data[r.path]
+            return 200, {}, self.dashboard() if r.path == "/go/api/dashboard" else self.data[r.path]
         found = CHANGE.match(r.path)
         if r.method != "POST" or not found or r.header("accept") != "application/vnd.go.cd.v1+json":
             return 404, {}, NOWHERE
@@ -107,11 +140,37 @@ class FakeGocd:
             if name in self.paused:
                 return 409, {}, {"message": f"Failed to pause pipeline '{name}'. Pipeline '{name}' is already paused."}
             self.paused.add(name)
+            self.causes[name] = (r.json or {}).get("pause_cause", "")
             return 200, {}, {"message": f"Pipeline '{name}' paused successfully."}
         if name not in self.paused:
             return 409, {}, {"message": f"Failed to unpause pipeline '{name}'. Pipeline '{name}' is not paused."}
         self.paused.discard(name)
         return 200, {}, {"message": f"Pipeline '{name}' unpaused successfully."}
+
+
+class Held(FakeGocd):
+    """GoCD whose next dashboard answer, while `holding`, is made and then held until `released`: `reached` says it
+    is held. A test of two asks at once orders them by these, never by luck (or a sleep)."""
+
+    def __init__(self, holding: bool = True, **kw):
+        super().__init__(**kw)
+        self.holding = holding
+        self.reached, self.released = threading.Event(), threading.Event()
+
+    def __call__(self, method, url, headers, body, timeout, stream):
+        reply = super().__call__(method, url, headers, body, timeout, stream)
+        if self.holding and method == "GET" and url.endswith("/api/dashboard"):
+            self.holding = False
+            self.reached.set()
+            self.released.wait(10)
+        return reply
+
+
+def raising(error: BaseException):
+    """A transport that raises what the requests package would (an untrusted certificate, a name not found)."""
+    def transport(method, url, headers, body, timeout, stream):
+        raise error
+    return transport
 
 
 class Clock:

@@ -7,17 +7,20 @@ What it reads, when the platform asks and never on its own:
 - whether GoCD's server is installed here and its service's state, starting nothing (finders.py: Windows' service Go
   Server and %ProgramFiles%\\Go Server; on Linux systemd's go-server.service, /usr/share/go-server and
   /etc/init.d/go-server);
-- at its address (GOCD_URL, http://127.0.0.1:8153/go unless set), GoCD's version; then, once GoCD lets the plugin in
-  (with its personal access token, GOCD_TOKEN, sent as a bearer token; or asking for none, a GoCD without security),
-  its pipelines with their last runs (the dashboard) and its agents with what they build. One GET of each, kept READ_S
-  (the page asks every few seconds; a change reads again at once; Read again asks now), through server.py: the
-  library's Endpoint, so plain http to this machine alone, no redirect followed, every answer bounded.
+- at its address (GOCD_URL, http://127.0.0.1:8153/go unless set), GoCD's version, which GoCD gives anyone, so it is
+  asked without the token (the token goes nowhere before GoCD has answered as GoCD); then its pipelines with their
+  last runs (the dashboard: the first read that needs a user, so its answer says whether GoCD lets the plugin in, with
+  its personal access token, GOCD_TOKEN, sent as a bearer token, or asking for none, a GoCD without security) and its
+  agents with what they build. One GET of each, kept READ_S (the page asks every few seconds; a change reads again at
+  once; Read again asks now; while GoCD still builds its dashboard, SOON_S), through server.py: the library's
+  Endpoint, so plain http to this machine alone, no redirect followed, every answer bounded. A second asker waits
+  AWAIT_S at most for a read under way, then is answered with what was read last.
 
-What it changes, each once the platform's page has confirmed it: a pipeline run now, paused with a cause, or unpaused.
-Nothing is installed, started or stopped in this release: where GoCD is not here, the page says how to install it.
-The settings are read through the login the plugin is lent (settings.py), and the token is never said, logged or
-returned: only whether it is set. The plugin holds no process and no thread between asks, and forgets what it read
-when detached."""
+What it changes, each once the platform's page has confirmed it, and asked from that page alone (PAGE_ONLY_HOOKS): a
+pipeline run now, paused with a cause, or unpaused. Nothing is installed, started or stopped in this release: where
+GoCD is not here, the page says how to install it. The settings are read through the login the plugin is lent
+(settings.py), and the token is never said, logged or returned: only whether it is set. The plugin holds no process
+and no thread between asks, and forgets what it read when detached."""
 from __future__ import annotations
 
 import threading
@@ -31,13 +34,16 @@ from liminal_libs.machines.world import size_words
 from . import apis as cards
 from . import finders, settings
 from .finders import Finder, Install
-from .server import (MAX_CAUSE, PIPELINE, VERSIONS, GocdError, Pipeline, Server, agents_of, notes_of, pipelines_of,
-                     version_of, version_words)
+from .server import (MAX_CAUSE, PIPELINE, VERSIONS, GocdError, Pipeline, Server, agents_of, message_of, notes_of,
+                     pipelines_of, version_of, version_words)
 
 __version__ = "0.1.0"
 READ_S = 30.0  # what was read is kept this long: the page asks every few seconds; a change reads again at once
+SOON_S = 5.0  # kept this long instead while GoCD still builds its dashboard (its 202): the next look asks again
+AWAIT_S = 5.0  # a second asker waits this long for a read under way, then is answered with what was read last
 ROWS = 200  # a table's rows at most
 CAUSE = "paused from Liminal's platform"  # a pause's cause when none is given
+TRIGGERED = "triggered by "  # how GoCD's dashboard says who started a run: "Triggered by changes", "Triggered by admin"
 
 
 def cell(text, sub=None):
@@ -46,6 +52,19 @@ def cell(text, sub=None):
 
 def plural(n: int, word: str) -> str:
     return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def sentence(text: str) -> str:
+    """Words ended as a sentence: a full stop added unless they end in one already (GoCD's messages often do)."""
+    text = text.rstrip()
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def triggered(text: str) -> str:
+    """Who started a run, as the Last run cell says it: "by changes" for GoCD's "Triggered by changes"; GoCD's words
+    as given where they say it another way."""
+    who = text[len(TRIGGERED):].strip() if text[:len(TRIGGERED)].lower() == TRIGGERED else ""
+    return f"by {who}" if who else text
 
 
 def local(moment: datetime | None, fmt: str = "%b %d %H:%M") -> str:
@@ -77,10 +96,12 @@ class Seen:
 class Reading:
     """One read of GoCD: when (monotonic, for keeping it; the wall's, for the page), the settings' fingerprint it was
     read for, the address asked, the user, whether a token was set (never the token), what of the settings could not
-    be taken; GoCD's server as found here; its version (None: not read), whether something of GoCD's answered (its
-    version, or a refusal of who asked), whether it let the plugin in (its version read), why not and its kind
-    (server.GocdError's, or "settings": nothing asked); then its pipelines and its agents (None: not read) and why not,
-    and what GoCD said of the API versions asked."""
+    be taken; GoCD's server as found here; whether the login answered, and whether the address is this machine's; its
+    version (None: not read), whether something of GoCD's answered (its version, or a refusal of who asked), whether
+    it let the plugin in (its first read that needs a user answered past its sign-in), why not and its kind
+    (server.GocdError's; "settings": nothing asked; "reading": a read begun earlier has not ended), whether GoCD said
+    it has no security (so it refused the token); then its pipelines (None: not read; `loading`: GoCD still builds its
+    dashboard) and its agents (None: not read) and why not, and what GoCD said of the API versions asked."""
 
     at: float
     when: float
@@ -90,27 +111,44 @@ class Reading:
     token_set: bool
     problems: tuple[str, ...]
     install: Install
+    read_ok: bool = True
+    local: bool = True
     version: dict | None = None
     answered: bool = False
     let_in: bool = False
     trouble: str = ""
     kind: str = ""
+    unsecured: bool = False
     pipelines: tuple[Pipeline, ...] | None = None
     pipelines_trouble: str = ""
+    loading: bool = False
     agents: tuple | None = None
     agents_trouble: str = ""
     notes: tuple[tuple[str, str, str], ...] = field(default=())
 
+    @property
+    def keep_s(self) -> float:
+        """How long it is kept: READ_S, or SOON_S while GoCD still builds its dashboard."""
+        return SOON_S if self.loading else READ_S
+
+    @property
+    def present(self) -> bool:
+        """Whether GoCD is there: installed here, or something of its answering at its address; taken to be while a
+        read begun earlier is under way (that read says)."""
+        return self.install.installed or self.answered or self.kind == "reading"
+
 
 class _Runtime:
     """What the plugin keeps while it lives, shared by its copies (the registry hands out a shallow one): the last
-    reading, and what the asks came to."""
+    reading, what the asks came to, and how many times what was read was forgotten (a change made, the plugin
+    detached): a read begun before that is answered and not kept, since it read GoCD as it was before."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.reading_lock = threading.Lock()  # one read at a time: a second asker waits, then takes it
+        self.reading_lock = threading.Lock()  # one read at a time: a second asker waits AWAIT_S at most
         self.reading: Reading | None = None
         self.seen = Seen()
+        self.generation = 0  # moved on by each forgetting
 
 
 class GocdPlugin(MachinePlugin):
@@ -133,11 +171,18 @@ class GocdPlugin(MachinePlugin):
     # what it says of the interface it shares (the Internal API tab, liminal-libs 1.63.0): Read again only reads; the
     # three changes are GoCD's
     READ_HOOKS = ("refresh",)
+    # the three changes are asked from its page alone, never by another plugin (liminal-libs 1.66.0, apps/asking.py:
+    # an older library does not read it)
+    PAGE_ONLY_HOOKS = ("schedule", "pause", "unpause")
     INTERNAL_NOTES = (
         "Its settings (GOCD_URL, GOCD_USER, GOCD_TOKEN) are read through the login it is lent at every read and never "
-        "kept: the token goes to GOCD_URL alone, as a bearer token, and is said nowhere.",
+        "kept: the token goes to GOCD_URL alone, as a bearer token, with the asks that need a user (not the version, "
+        "which GoCD gives anyone), and is said nowhere.",
         f"GoCD is asked only when its page or a hook asks: one GET of each API a read, kept {READ_S:g} s; no redirect "
-        "is followed, and plain http goes to this machine alone.",
+        f"is followed, and plain http goes to this machine alone. A second asker waits {AWAIT_S:g} s at most for a "
+        "read under way.",
+        "Its three changes (schedule, pause, unpause) are asked from its page alone (PAGE_ONLY_HOOKS): another "
+        "plugin's ask of one is refused, and each is sent once the page has confirmed it.",
         "Nothing is installed, started or stopped in this release: where GoCD is not here, its page says how to "
         "install it.",
     )
@@ -179,23 +224,54 @@ class GocdPlugin(MachinePlugin):
     def _kept(self) -> Reading | None:
         with self._rt.lock:
             kept = self._rt.reading
-        return kept if kept is not None and self._clock() - kept.at < READ_S else None
+        return kept if kept is not None and self._clock() - kept.at < kept.keep_s else None
 
     def _read(self, fresh: bool = False) -> Reading:
-        """GoCD as found here and at its address, kept READ_S for the settings it was read with (`fresh`: read now)."""
-        with self._rt.reading_lock:
+        """GoCD as found here and at its address, kept for the settings it was read with (READ_S; SOON_S while GoCD
+        still builds its dashboard; `fresh`: read now). While another read is under way it waits AWAIT_S for it at
+        most, then is answered with what was read last (`_waiting`): a GoCD that answers slowly holds up no other
+        asker. A read begun before a change was made, or before what was read was forgotten, is answered, not kept."""
+        rt = self._rt
+        if not rt.reading_lock.acquire(timeout=AWAIT_S):
+            return self._waiting()
+        try:
             config = self._config()
             kept = self._kept()
             if kept is not None and not fresh and kept.fingerprint == config.fingerprint:
                 return kept
+            with rt.lock:
+                generation = rt.generation
             reading = self._ask(config, self._find())
-            with self._rt.lock:
-                self._rt.reading = reading
+            with rt.lock:
+                if rt.generation == generation:  # nothing changed nor forgotten while GoCD was read
+                    rt.reading = reading
             return reading
+        finally:
+            rt.reading_lock.release()
+
+    def _waiting(self) -> Reading:
+        """What a second asker is answered while a read is under way: what was read last for these settings, however
+        old; else that GoCD is being read (kind "reading"). Nothing is asked of GoCD."""
+        config = self._config()
+        with self._rt.lock:
+            last = self._rt.reading
+        if last is not None and last.fingerprint == config.fingerprint:
+            return last
+        if not config.url:
+            return self._ask(config, self._find())  # nothing to ask: the settings say why
+        return Reading(**self._base(config, self._find()), kind="reading",
+                       trouble=f"a read of GoCD at {config.url} begun earlier has not ended yet")
+
+    def _base(self, config: settings.Config, install: Install) -> dict:
+        return {"at": self._clock(), "when": self._wall(), "fingerprint": config.fingerprint, "url": config.url,
+                "user": config.user, "token_set": bool(config.token), "problems": config.problems, "install": install,
+                "read_ok": config.read_ok, "local": settings.here(config.url)}
 
     def _ask(self, config: settings.Config, install: Install) -> Reading:
-        base = {"at": self._clock(), "when": self._wall(), "fingerprint": config.fingerprint, "url": config.url,
-                "user": config.user, "token_set": bool(config.token), "problems": config.problems, "install": install}
+        """GoCD asked: its version without the token (GoCD gives it anyone, so the token goes nowhere before GoCD has
+        answered as GoCD); then its dashboard, the first read that needs a user, whose answer says whether GoCD lets
+        the plugin in (refused: nothing more is asked); then its agents."""
+        base = self._base(config, install)
         if not config.url:
             return Reading(**base, trouble=config.problems[0] if config.problems else "no address to ask",
                            kind="settings")
@@ -207,21 +283,34 @@ class GocdPlugin(MachinePlugin):
         except GocdError as e:
             return Reading(**base, answered=e.kind == "refused", trouble=str(e), kind=e.kind)
         notes += [("version", k, v) for k, v in notes_of(got)]
-        parts = {}
+        parts: dict[str, tuple] = {}
+        let_in, failed, loading = False, None, False
         for api, reader in (("dashboard", pipelines_of), ("agents", agents_of)):
             try:
                 got = gocd.read(api)
-                parts[api] = (reader(got.data), "")
                 notes += [(api, k, v) for k, v in notes_of(got)]
+                parts[api] = (reader(got.data), "")
+                let_in = True
             except GocdError as e:
+                if e.kind == "refused" and not let_in:  # the first read that needs a user, refused: not let in
+                    return Reading(**base, version=version, answered=True, trouble=str(e), kind="refused",
+                                   unsecured=e.unsecured, notes=tuple(notes))
                 parts[api] = (None, str(e))
-        return Reading(**base, version=version, answered=True, let_in=True, pipelines=parts["dashboard"][0],
-                       pipelines_trouble=parts["dashboard"][1], agents=parts["agents"][0],
-                       agents_trouble=parts["agents"][1], notes=tuple(notes))
+                let_in = let_in or e.past_sign_in
+                loading = loading or e.kind == "loading"
+                failed = failed or e
+        (pipelines, pipelines_trouble), (agents, agents_trouble) = parts["dashboard"], parts["agents"]
+        if not let_in:  # neither read that needs a user was answered by GoCD itself: whether it lets the plugin in
+            return Reading(**base, version=version, answered=True, trouble=str(failed), kind=failed.kind,
+                           pipelines_trouble=pipelines_trouble, agents_trouble=agents_trouble, notes=tuple(notes))
+        return Reading(**base, version=version, answered=True, let_in=True, pipelines=pipelines,
+                       pipelines_trouble=pipelines_trouble, loading=loading, agents=agents,
+                       agents_trouble=agents_trouble, notes=tuple(notes))
 
     def _forget(self) -> None:
         with self._rt.lock:
             self._rt.reading = None
+            self._rt.generation += 1
 
     def detach(self) -> None:
         """Detached (the platform ending, the plugin turned off): what it read and what its asks came to are
@@ -229,6 +318,7 @@ class GocdPlugin(MachinePlugin):
         with self._rt.lock:
             self._rt.reading = None
             self._rt.seen = Seen()
+            self._rt.generation += 1
         super().detach()
 
     # -- the hooks -------------------------------------------------------------------------------------------------
@@ -237,10 +327,10 @@ class GocdPlugin(MachinePlugin):
         script on Linux) or answers at its address (GOCD_URL)."""
         kept = self._kept()
         if kept is not None:
-            return kept.install.installed or kept.answered
+            return kept.present
         if self._find().installed:
             return True
-        return self._read().answered
+        return self._read().present
 
     def status(self) -> dict:
         """The page: whether GoCD is installed here and its service's state, its address and version, and once it
@@ -251,8 +341,7 @@ class GocdPlugin(MachinePlugin):
         more = [x for x in r.problems if x not in why]  # what of the settings was not taken (a token pasted wrong)
         if why and more:
             why += f" ({'; '.join(more)})"
-        out: dict = {"present": r.install.installed or r.answered, "summary": self._summary(r), "valid": r.let_in,
-                     "why": why}
+        out: dict = {"present": r.present, "summary": self._summary(r), "valid": r.let_in, "why": why}
         out.update(self._facts(r))
         out["tables"] = self._tables(r)
         out["forms"] = self._forms(r)
@@ -265,7 +354,7 @@ class GocdPlugin(MachinePlugin):
 
     def refresh(self) -> dict:
         """GoCD asked again now: its version, then its pipelines and its agents (what was read is kept READ_S
-        otherwise)."""
+        otherwise; while a read is under way, what was read last)."""
         r = self._read(fresh=True)
         return {"said": self._summary(r), "ok": True,
                 "lines": [x for x in (r.trouble, r.pipelines_trouble, r.agents_trouble) if x] or [r.install.line()]}
@@ -275,7 +364,7 @@ class GocdPlugin(MachinePlugin):
         page's confirmation; GoCD's refusal (a paused pipeline, a run it will not start) in its own words."""
         name = self._pipeline(pipeline)
         got = self._change("schedule", name)
-        return {"said": self._message(got.data) or f"a run of {name} asked of GoCD", "ok": True,
+        return {"said": message_of(got.data) or f"a run of {name} asked of GoCD", "ok": True,
                 "lines": ["the Pipelines table shows the run once GoCD has started it"]}
 
     def pause(self, pipeline, reason=None) -> dict:
@@ -284,13 +373,13 @@ class GocdPlugin(MachinePlugin):
         name = self._pipeline(pipeline)
         cause = " ".join(str(reason if reason is not None else "").split())[:MAX_CAUSE] or CAUSE
         got = self._change("pause", name, cause)
-        return {"said": self._message(got.data) or f"{name} paused", "ok": True, "lines": [f"its cause: {cause}"]}
+        return {"said": message_of(got.data) or f"{name} paused", "ok": True, "lines": [f"its cause: {cause}"]}
 
     def unpause(self, pipeline) -> dict:
         """A pipeline unpaused: GoCD schedules it again, its materials' new changes starting runs as before."""
         name = self._pipeline(pipeline)
         got = self._change("unpause", name)
-        return {"said": self._message(got.data) or f"{name} unpaused", "ok": True, "lines": []}
+        return {"said": message_of(got.data) or f"{name} unpaused", "ok": True, "lines": []}
 
     def api_facts(self) -> dict:
         """What it learned of its APIs while it ran (plugin API 2.2), asking nothing: GoCD's version and address as
@@ -307,7 +396,7 @@ class GocdPlugin(MachinePlugin):
             facts["Server"] = (f"GoCD {version_words(r.version)} at {r.url}" if r.version else
                                f"not read at {r.url or 'no address'}")
             facts["Signed in"] = self._signed_in(r)
-            facts["Read"] = f"{clock(r.when)} (kept {READ_S:g} s)"
+            facts["Read"] = f"{clock(r.when)} (kept {r.keep_s:g} s)"
             facts["API versions asked"] = ", ".join(f"{api} v{n}" for api, n in VERSIONS.items())
             for api, header, value in r.notes:
                 facts[f"{api}: {header}"] = value
@@ -327,7 +416,7 @@ class GocdPlugin(MachinePlugin):
     @staticmethod
     def _pipeline(pipeline) -> str:
         name = str(pipeline if pipeline is not None else "").strip()
-        if not PIPELINE.match(name):
+        if not PIPELINE.fullmatch(name):
             raise ValueError(f"not a pipeline's name: {name[:80]!r} (letters, digits, _, - and ., not starting "
                              "with a .)")
         return name
@@ -341,11 +430,6 @@ class GocdPlugin(MachinePlugin):
         finally:
             self._forget()  # the page reads again: what GoCD shows now
 
-    @staticmethod
-    def _message(data) -> str:
-        message = data.get("message") if isinstance(data, dict) else None
-        return " ".join(message.split())[:300] if isinstance(message, str) else ""
-
     # -- what the page says ----------------------------------------------------------------------------------------
     @staticmethod
     def _signed_in(r: Reading) -> str:
@@ -353,8 +437,18 @@ class GocdPlugin(MachinePlugin):
         if r.let_in:
             return f"with {settings.TOKEN}{user}" if r.token_set else "not needed: this GoCD asks no one to sign in"
         if r.kind == "refused":
+            if r.version is None:
+                return "no: what answers refuses even GoCD's version, before GoCD is asked"
+            if r.unsecured:
+                return f"no: this GoCD has no security, and refuses {settings.TOKEN}: remove it"
             return f"no: GoCD refused {settings.TOKEN}" if r.token_set else f"no: {settings.TOKEN} is not set"
         return f"not known: GoCD did not say ({settings.TOKEN} {'set' if r.token_set else 'not set'})"
+
+    @staticmethod
+    def _unasked(r: Reading) -> str:
+        """Why nothing was asked, in words: the login that could not be read, else GOCD_URL."""
+        return ("its settings could not be read from the login" if not r.read_ok else
+                f"{settings.URL} is no address to ask")
 
     @staticmethod
     def _counts(pipelines) -> str:
@@ -372,25 +466,38 @@ class GocdPlugin(MachinePlugin):
         return plural(len(agents), "agent") + (f" ({', '.join(parts)})" if parts else "")
 
     def _summary(self, r: Reading) -> str:
+        gocd = f"GoCD {r.version['version']}" if r.version else "GoCD"
         if r.let_in:
-            said = f"GoCD {r.version['version']} at {r.url}"
+            said = f"{gocd} at {r.url}"
             if r.pipelines is not None:
                 said += f" · {self._counts(r.pipelines)}"
+            elif r.loading:
+                said += " · its dashboard still being built"
             if r.agents is not None:
                 said += f" · {self._agent_counts(r.agents)}"
             return said
         if r.kind == "settings":
-            return f"GoCD is not asked: {settings.URL} is no address to ask"
+            return f"GoCD is not asked: {self._unasked(r)}"
+        if r.kind == "reading":
+            return f"GoCD at {r.url} is being read: a read begun earlier has not ended"
         if r.kind == "refused":
-            return (f"GoCD at {r.url} refused the token" if r.token_set else
-                    f"GoCD answers at {r.url} and asks who you are: set {settings.TOKEN}")
+            if r.version is None:
+                return f"what answers at {r.url} asks who you are before GoCD can"
+            if r.unsecured:
+                return f"{gocd} at {r.url} has no security, and refuses the token: remove {settings.TOKEN}"
+            return (f"{gocd} at {r.url} refused the token" if r.token_set else
+                    f"{gocd} answers at {r.url} and asks who you are: set {settings.TOKEN}")
+        if r.kind == "redirect":
+            return f"GoCD at {r.url} sends its asks elsewhere: not followed"
+        if r.version:  # its version read, and neither read that needs a user answered by GoCD itself
+            return f"{gocd} answers at {r.url}, yet its dashboard and its agents are not read"
         if r.kind == "offline":
+            if not r.local:
+                return f"nothing answers at {r.url}"
             if not r.install.installed:
                 return f"GoCD is not installed here, and nothing answers at {r.url}"
             state = f" (its service {r.install.service} is {r.install.state})" if r.install.state else ""
             return f"GoCD is installed here{state}, and nothing answers at {r.url}"
-        if r.kind == "redirect":
-            return f"GoCD at {r.url} sends its asks elsewhere: not followed"
         return f"GoCD at {r.url} is not read"
 
     @staticmethod
@@ -402,24 +509,37 @@ class GocdPlugin(MachinePlugin):
     def _why(self, r: Reading) -> str:
         if r.kind == "settings":
             return f"nothing is asked: {r.trouble}"
+        if r.kind == "reading":
+            return f"{r.trouble} (GoCD answers slowly, or not at all): the page asks again at its next look"
+        if r.kind == "refused":
+            if r.version is None:
+                return (f"what answers at {r.url} refuses even GoCD's version, which GoCD gives anyone: something "
+                        f"before GoCD (a proxy) asks who you are, and the plugin signs in to GoCD alone ({r.trouble})")
+            if r.unsecured:
+                return (f"GoCD at {r.url} has no security set up, so it takes no token and refuses {settings.TOKEN} "
+                        f"({r.trouble.rstrip(' .')}): remove {settings.TOKEN}, and GoCD is read without one")
+            if not r.token_set:
+                return (f"GoCD answers at {r.url} and asks who you are: set {settings.TOKEN} to a personal access "
+                        "token made in GoCD (your user menu: Personal Access Tokens)")
+            return (f"GoCD refused the token: {sentence(r.trouble)} Make a new personal access token in GoCD and set "
+                    f"{settings.TOKEN} to it, or, if this GoCD has no security set up, remove {settings.TOKEN}")
+        if r.version:  # its version read, and neither read that needs a user answered by GoCD itself
+            return f"GoCD answered its version at {r.url}, then not its dashboard nor its agents: {r.trouble}"
         if r.kind == "offline":
+            if not r.local:
+                return (f"nothing answers at {r.url}: {r.trouble}; is GoCD running there, and is {settings.URL} its "
+                        "address?")
             if not r.install.installed:
-                return (f"GoCD is not installed here, and nothing answers at {r.url}: the table Install GoCD says how "
-                        f"to install it, or set {settings.URL} to where your GoCD answers")
+                return (f"GoCD is not installed here, and nothing answers at {r.url}: {r.trouble}; the table Install "
+                        f"GoCD says how to install it, or set {settings.URL} to where your GoCD answers")
             i = r.install
             if i.state in ("running", "starting", "resuming"):
-                return (f"{i.how} is {i.state}, yet nothing answers at {r.url}: GoCD takes a minute or two to start, "
-                        f"or {settings.URL} is not its address")
+                return (f"{i.how} is {i.state}, yet nothing answers at {r.url}: {r.trouble}; GoCD takes a minute or "
+                        f"two to start, or {settings.URL} is not its address")
             if i.state in ("stopped", "stopping", "paused", "pausing"):
                 return (f"{i.how} is {i.state}, and nothing answers at {r.url}: start it "
                         f"({self._start_words(i)}); this plugin starts nothing")
             return f"GoCD is installed here ({i.how}), and nothing answers at {r.url}: {r.trouble}"
-        if r.kind == "refused":
-            if not r.token_set:
-                return (f"GoCD answers at {r.url} and asks who you are: set {settings.TOKEN} to a personal access "
-                        "token made in GoCD (your user menu: Personal Access Tokens)")
-            return (f"GoCD refused the token: {r.trouble}. Make a new personal access token in GoCD and set "
-                    f"{settings.TOKEN} to it")
         return f"GoCD is not read: {r.trouble}"
 
     def _facts(self, r: Reading) -> dict:
@@ -428,7 +548,7 @@ class GocdPlugin(MachinePlugin):
             out["installed"] += ", yet GoCD answers at its address (in WSL, a container or another machine)"
         if r.install.service:
             out["service"] = f"{r.install.service}: {r.install.state or 'its state not known'}"
-        out["url"] = r.url or f"none asked: {settings.URL} is no address to ask"
+        out["url"] = r.url or f"none asked: {self._unasked(r)}"
         out["signedIn"] = self._signed_in(r)
         if r.version:
             out["version"] = version_words(r.version)
@@ -436,20 +556,22 @@ class GocdPlugin(MachinePlugin):
             out["pipelines"] = self._counts(r.pipelines)
         if r.agents is not None:
             out["agents"] = self._agent_counts(r.agents)
-        out["readAt"] = f"{clock(r.when)} (kept {READ_S:g} s; Read again asks now)"
+        out["readAt"] = ("not yet: a read begun earlier is under way" if r.kind == "reading" else
+                         f"{clock(r.when)} (kept {r.keep_s:g} s; Read again asks now)")
         return out
 
     # -- the tables and the forms ----------------------------------------------------------------------------------
     def _tables(self, r: Reading) -> list[dict]:
-        if not r.install.installed and not r.answered:
+        # how to install GoCD here, where it is not and nothing of its answers at this machine's address; for an
+        # address on another machine (or a read under way) the tables say why they are not read instead
+        if not r.install.installed and not r.answered and r.local and r.kind != "reading":
             return [self._install_table(r)]
         return [self._pipelines_table(r), self._agents_table(r)]
 
-    @staticmethod
-    def _install_table(r: Reading) -> dict:
+    def _install_table(self, r: Reading) -> dict:
         rows = [[system, how, where] for system, how, where in finders.HOW]
-        at = (f"nothing answers at {r.url}" if r.kind == "offline" else f"{settings.URL} is no address to ask"
-              if r.kind == "settings" else f"GoCD is not read at {r.url}")
+        at = (f"nothing answers at {r.url}" if r.kind == "offline" else self._unasked(r) if r.kind == "settings"
+              else f"GoCD is not read at {r.url}")
         return {"title": "Install GoCD", "rows": rows,
                 "note": (f"GoCD's server is not installed here, and {at}. This release installs and starts nothing: "
                          "each system's way, and where it is told whole. Once it runs, set "
@@ -461,16 +583,21 @@ class GocdPlugin(MachinePlugin):
         """Why a table is not read, in words: why GoCD did not let the plugin in, else the table's own trouble."""
         if r.let_in:
             return trouble or "not read"
-        if r.kind == "refused" and not r.token_set:
-            return f"GoCD asks who you are: set {settings.TOKEN}"
-        return r.trouble or "GoCD is not read"
+        if r.kind == "refused" and r.version is not None:
+            if r.unsecured:
+                return f"GoCD has no security set up, and refuses every token: remove {settings.TOKEN}"
+            if not r.token_set:
+                return f"GoCD asks who you are: set {settings.TOKEN}"
+        return trouble or r.trouble or "GoCD is not read"
 
     @staticmethod
     def _capped(rows: list, note: str) -> tuple[list, str]:
         return (rows[:ROWS], f"{note} · the first {ROWS} of {len(rows):,}") if len(rows) > ROWS else (rows, note)
 
     def _pipelines_table(self, r: Reading) -> dict:
-        on = f"at {r.url}" if r.url else "GoCD's"
+        # GoCD's dashboard lists the pipelines of the user's Default view: one hidden from it there is not here
+        on = (f"at {r.url}" if r.url else "GoCD's") + (" · the pipelines of the user's Default dashboard view (one "
+                                                       "hidden from it in GoCD is not listed)")
         columns = [{"title": "Pipeline"}, {"title": "Last run"}, {"title": "Stages"}, {"title": "State"},
                    {"title": "Run"}, {"title": "Pause"}]
         if r.pipelines is None:
@@ -483,7 +610,7 @@ class GocdPlugin(MachinePlugin):
                 last = "never run"
             else:
                 when = " · ".join(x for x in (f"run {run.counter}" if run.label != str(run.counter) else "",
-                                              f"by {run.triggered_by}" if run.triggered_by else "",
+                                              triggered(run.triggered_by) if run.triggered_by else "",
                                               local(run.scheduled)) if x)
                 last = cell(run.label, when or None)
             stages = ", ".join(f"{s.name}: {'not run' if s.status == 'Unknown' else s.status.lower()}"

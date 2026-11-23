@@ -2,14 +2,17 @@
 Endpoint (liminal-libs 1.62.0, machines/endpoint.py): plain http to this machine alone (https anywhere else), no
 redirect followed (GoCD answers at GOCD_URL or not at all: a redirect is said, with where it pointed, and that address
 is never asked), every answer read under a bound and a wait, and the token sent as a bearer token (Authorization:
-Bearer), taken out of every word an error says before any is cut.
+Bearer) to the asks that need a user alone, taken out of every word an error says before any is cut.
 
 GoCD versions each of its APIs by the Accept header, application/vnd.go.cd.vN+json, and a server without the version
 asked answers as though the API were not there (404). The plugin was written for these (VERSIONS):
 
-    GET  /api/version                     v1  the server's version
-    GET  /api/dashboard                   v4  every pipeline: its group, whether it is paused or locked, its latest
-                                              run and that run's stages
+    GET  /api/version                     v1  the server's version, which GoCD gives anyone: asked without the
+                                              token, so the token goes nowhere before GoCD has answered as GoCD
+    GET  /api/dashboard                   v4  the pipelines of the user's Default dashboard view: each one's group,
+                                              whether it is paused or locked, its latest run and that run's stages;
+                                              the first ask that needs a user, so its answer says whether GoCD lets
+                                              the plugin in (a 202 while GoCD still builds it, after it starts)
     GET  /api/agents                      v7  every agent: its host, its system, its state and what it builds
     POST /api/pipelines/{name}/schedule   v1  a run of the pipeline now, as GoCD's own Trigger
     POST /api/pipelines/{name}/pause      v1  the pipeline paused, its cause given ({"pause_cause": ...})
@@ -18,7 +21,8 @@ asked answers as though the API were not there (404). The plugin was written for
 Every POST says X-GoCD-Confirm: true, GoCD's guard against a request a page was led to send. Each request is sent once
 (a look that failed is the next look's to repeat; a change that got no answer may have been done), and `note` is told
 what each came to, for the plugin's api_facts. What GoCD says of an API version it means to retire (its X-GoCD-API-*
-headers) is kept beside the answer (`notes_of`)."""
+headers) is kept beside the answer (`notes_of`). A GoCD without security takes no token: it refuses any, on every API
+(401: "... since security has been disabled on this server"), which GocdError.unsecured says."""
 from __future__ import annotations
 
 import re
@@ -27,13 +31,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
 
-from liminal_libs.machines.endpoint import OK, Endpoint, EndpointError, parse_address
+from liminal_libs.machines.endpoint import MOST, OK, Endpoint, EndpointError, parse_address
 from liminal_libs.machines.rest import Answer, scrub
+from liminal_libs.machines.world import size_words
 
 ACCEPT = "application/vnd.go.cd.v{}+json"
 VERSIONS = {"version": 1, "dashboard": 4, "agents": 7, "pipelines": 1}  # the version of each API the plugin asks for
 TITLES = {"version": "Version", "dashboard": "Dashboard", "agents": "Agents", "pipelines": "Pipelines"}  # GoCD's names
 READS = {"version": "/api/version", "dashboard": "/api/dashboard", "agents": "/api/agents"}  # under GOCD_URL's /go
+ANYONE = ("version",)  # the reads GoCD answers whoever asks: sent without the token
 CHANGES = ("schedule", "pause", "unpause")  # POST /api/pipelines/{name}/{change}
 CONFIRM = {"X-GoCD-Confirm": "true"}
 REDIRECTS = (301, 302, 303, 307, 308)
@@ -41,22 +47,40 @@ LOOK_S = 5.0  # seconds a read waits for GoCD: a page's look is short
 CHANGE_S = 20.0  # seconds a change waits: GoCD may look at a pipeline's materials before it answers
 AGENT = "Liminal platform plugin (GoCD)"  # a fixed name: nothing of the user's, nothing of the machine's
 # a pipeline's name as GoCD allows it: letters, digits, _, - and ., not starting with a ., 255 characters at most
-PIPELINE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}$")
+# (matched whole, fullmatch: nothing after it, not even a line break)
+PIPELINE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}")
 MAX_CAUSE = 255  # characters of a pause's cause
 NOTED = "x-gocd-api-"  # the headers GoCD says an API version's retirement in
 SHOWN = 200  # characters of an address said
+# bytes read of the dashboard's answer at most: the library's MOST (4 MB) is a GoCD of about a thousand pipelines, this
+# about four times as many; the answer is let go once read, only its pipelines kept
+DASHBOARD_MOST = 16 << 20
+NO_SECURITY = "security has been disabled"  # GoCD's words as it refuses a token it takes none of (no security)
 
 
 class GocdError(Exception):
     """An ask of GoCD that failed, in words that never hold the token. `status`: the answer's HTTP status (0: none
     came); `kind`: "offline" (no answer came), "redirect" (sent elsewhere: not followed), "refused" (401 or 403: who
     asked is not let in), "missing" (404: no such API at this address, or not at the version asked), "conflict" (409:
-    GoCD will not, as things are), "answer" (what answered is no answer of GoCD's) or "http" (any other status)."""
+    GoCD will not, as things are), "loading" (202: GoCD still builds its dashboard, after it starts), "answer" (what
+    answered is no answer of GoCD's) or "http" (any other status)."""
 
     def __init__(self, message: str, status: int = 0, kind: str = "http"):
         super().__init__(message)
         self.status = status
         self.kind = kind
+
+    @property
+    def unsecured(self) -> bool:
+        """GoCD's own word that it has no security set up, so it takes no token: its 401 to a bearer token ("Bearer
+        authentication credentials are not required, since security has been disabled on this server.")."""
+        return self.status == 401 and NO_SECURITY in str(self).lower()
+
+    @property
+    def past_sign_in(self) -> bool:
+        """Whether GoCD itself answered the ask past its sign-in, whatever else went wrong: any status of its own
+        below 500 but a refusal (401, 403) and a redirect. Not when no answer came, nor a 5xx (a proxy's, perhaps)."""
+        return 0 < self.status < 500 and self.kind not in ("refused", "redirect")
 
 
 def kind_of(status: int) -> str:
@@ -79,9 +103,10 @@ def shown(url: str) -> str:
 
 
 class Server:
-    """GoCD's API at `base` (an address settings.address made), asked with `token` as a bearer token when there is
-    one. `transport` is the Endpoint's (a test's stand-in GoCD); `note(lead, status, seconds, error)` is told what each
-    request came to. Making one sends nothing."""
+    """GoCD's API at `base` (an address settings.address made), asked with `token` as a bearer token, when there is
+    one, by every ask but those GoCD answers anyone (ANYONE: its version). `transport` is the Endpoint's (a test's
+    stand-in GoCD); `note(lead, status, seconds, error)` is told what each request came to. Making one sends
+    nothing."""
 
     def __init__(self, base: str, token: str = "", *, transport: Callable | None = None,
                  note: Callable | None = None, look_s: float = LOOK_S, change_s: float = CHANGE_S):
@@ -97,19 +122,32 @@ class Server:
 
     @property
     def _secrets(self) -> tuple[str, ...]:
-        return (self._token,) if self._token else ()
+        """What is taken out of every word said: the token, and the token as a server or a proxy that changes its
+        case says it back (the Endpoint's own three)."""
+        t = self._token
+        return tuple(dict.fromkeys((t, t.lower(), t.upper()))) if t else ()
 
     def read(self, api: str) -> Answer:
         """One of GoCD's reads (READS: version, dashboard, agents), its answer when GoCD gives one; GocdError in words
-        otherwise."""
-        return self._ask(api, "GET", READS[api])
+        otherwise. The version is asked without the token (GoCD gives it anyone); the dashboard is read up to
+        DASHBOARD_MOST bytes, and its 202, GoCD still building it after it starts, is a GocdError of its own
+        ("loading") in GoCD's words."""
+        path = READS[api]
+        answer = self._ask(api, "GET", path, signed=api not in ANYONE,
+                           most=DASHBOARD_MOST if api == "dashboard" else MOST)
+        if api == "dashboard" and answer.status == 202:
+            said = message_of(answer.data) or "no words came back"
+            raise GocdError(scrub(f"GET {self.prefix}{path}: HTTP 202: {said} (GoCD is still building its dashboard, "
+                                  "as it does once after it starts: asked again at the next look)", self._secrets),
+                            202, "loading")
+        return answer
 
     def change(self, change: str, pipeline: str, cause: str = "") -> Answer:
         """One of a pipeline's changes (CHANGES), sent once with X-GoCD-Confirm: a pause with its cause as its body;
         ValueError, nothing sent, for a change or a pipeline's name that is none."""
         if change not in CHANGES:
             raise ValueError(f"a pipeline is scheduled, paused or unpaused, not {str(change)[:40]!r}")
-        if not PIPELINE.match(str(pipeline or "")):
+        if not PIPELINE.fullmatch(str(pipeline or "")):
             raise ValueError(f"not a pipeline's name: {str(pipeline)[:80]!r} (letters, digits, _, - and ., not "
                              "starting with a .)")
         body = {"pause_cause": cause} if change == "pause" else None
@@ -117,19 +155,22 @@ class Server:
                          timeout=self._change)
 
     def _ask(self, api: str, method: str, path: str, *, json=None, extra: Mapping[str, str] | None = None,
-             timeout: float | None = None) -> Answer:
-        at = Endpoint(self.base, key=self._token, headers={"Accept": ACCEPT.format(VERSIONS[api]), **(extra or {})},
-                      timeout=self._look, transport=self._transport, agent=AGENT)
+             timeout: float | None = None, signed: bool = True, most: int = MOST) -> Answer:
+        at = Endpoint(self.base, key=self._token if signed else "", most=most,
+                      headers={"Accept": ACCEPT.format(VERSIONS[api]), **(extra or {})}, timeout=self._look,
+                      transport=self._transport, agent=AGENT)
         lead = f"{method} {self.prefix}{path}"
         try:
             answer = at.answer(method, path, json=json, timeout=timeout, ok=OK + REDIRECTS)
         except EndpointError as e:
             self._told(lead, at.seen)
-            raise GocdError(self._words(api, e), e.status, kind_of(e.status)) from None
+            # the token taken out here too: an ask sent without it may still be answered with it
+            raise GocdError(scrub(self._words(api, e, most), self._secrets), e.status, kind_of(e.status)) from None
         self._told(lead, at.seen)
         if answer.status in REDIRECTS:
             where = answer.header("location")
-            target = shown(urljoin(at.url(path), where)) if where else "an address it did not say"
+            # the token taken out of where it points before that address is cut: a token cut in two is found nowhere
+            target = shown(scrub(urljoin(at.url(path), where), self._secrets)) if where else "an address it did not say"
             raise GocdError(scrub(f"{lead}: HTTP {answer.status}, sending it on to {target}: not followed (GoCD is "
                                   f"asked at {self.base} alone)", self._secrets), answer.status, "redirect")
         return answer
@@ -140,14 +181,23 @@ class Server:
                        scrub(str(seen.get("error") or ""), self._secrets))
 
     @staticmethod
-    def _words(api: str, e: EndpointError) -> str:
+    def _words(api: str, e: EndpointError, most: int = MOST) -> str:
         words = str(e)  # the Endpoint's: the request, then why, the token taken out
         if e.status == 404 and api == "version":
             words += " (no GoCD answers at this address: is GOCD_URL GoCD's own, with its /go?)"
         elif e.status == 404 and api != "pipelines":  # a change's 404 is GoCD's word: no such pipeline
             words += (f" (this GoCD may not have the v{VERSIONS[api]} {TITLES[api]} API the plugin asks for: it is "
                       "older or newer than the GoCD the plugin was written for)")
+        elif e.status in OK and size_words(most) in words:  # past the bytes read of one answer (the Endpoint's words)
+            words += (f" (this GoCD's {TITLES[api].lower()} is larger than the {size_words(most)} the plugin reads of "
+                      "it: GoCD's own page shows it)")
         return words
+
+
+def message_of(data) -> str:
+    """The message an answer of GoCD's says ({"message": ...}) on one line, 300 characters at most; "" for none."""
+    message = data.get("message") if isinstance(data, Mapping) else None
+    return " ".join(message.split())[:300] if isinstance(message, str) else ""
 
 
 def notes_of(answer: Answer) -> tuple[tuple[str, str], ...]:
