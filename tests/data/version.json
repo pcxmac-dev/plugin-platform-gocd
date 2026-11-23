@@ -1,0 +1,11 @@
+{
+  "_links": {
+    "self": {"href": "http://127.0.0.1:8153/go/api/version"},
+    "doc": {"href": "https://api.gocd.org/current/#version"}
+  },
+  "version": "25.3.0",
+  "build_number": "20532",
+  "git_sha": "1f2e3d4c5b6a79881726354453627180918273ab",
+  "full_version": "25.3.0 (20532-1f2e3d4c5b6a79881726354453627180918273ab)",
+  "commit_url": "https://github.com/gocd/gocd/commits/1f2e3d4c5b6a79881726354453627180918273ab"
+}

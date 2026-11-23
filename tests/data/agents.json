@@ -1,0 +1,64 @@
+{
+  "_links": {
+    "self": {"href": "http://127.0.0.1:8153/go/api/agents"},
+    "doc": {"href": "https://api.gocd.org/current/#agents"}
+  },
+  "_embedded": {
+    "agents": [
+      {
+        "_links": {"self": {"href": "http://127.0.0.1:8153/go/api/agents/0b6e1c52-7d3f-4b8a-9a21-5c4f3e2d1b0a"}},
+        "uuid": "0b6e1c52-7d3f-4b8a-9a21-5c4f3e2d1b0a",
+        "hostname": "new-agent",
+        "ip_address": "10.0.0.31",
+        "sandbox": "/var/lib/go-agent",
+        "operating_system": "Debian GNU/Linux 13",
+        "free_space": "unknown",
+        "agent_config_state": "Pending",
+        "agent_state": "Idle",
+        "resources": [],
+        "environments": [],
+        "build_state": "Idle",
+        "agent_version": "25.3.0",
+        "agent_bootstrapper_version": "25.3.0"
+      },
+      {
+        "_links": {"self": {"href": "http://127.0.0.1:8153/go/api/agents/adb9540a-b954-4571-9d9b-2f330739d4da"}},
+        "uuid": "adb9540a-b954-4571-9d9b-2f330739d4da",
+        "hostname": "build-01",
+        "ip_address": "10.0.0.21",
+        "sandbox": "/var/lib/go-agent",
+        "operating_system": "Ubuntu 24.04.3 LTS",
+        "free_space": 84983328768,
+        "agent_config_state": "Enabled",
+        "agent_state": "Building",
+        "resources": ["linux", "python"],
+        "environments": [{"name": "ci", "origin": {"type": "gocd"}}],
+        "build_state": "Building",
+        "agent_version": "25.3.0",
+        "agent_bootstrapper_version": "25.3.0",
+        "build_details": {
+          "_links": {"job": {"href": "http://127.0.0.1:8153/go/tab/build/detail/liminal-libs/41/test/1/pytest"}},
+          "pipeline_name": "liminal-libs",
+          "stage_name": "test",
+          "job_name": "pytest"
+        }
+      },
+      {
+        "_links": {"self": {"href": "http://127.0.0.1:8153/go/api/agents/9c1d2e3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f"}},
+        "uuid": "9c1d2e3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
+        "hostname": "build-02",
+        "ip_address": "10.0.0.22",
+        "sandbox": "C:\\Program Files\\Go Agent",
+        "operating_system": "Windows 11",
+        "free_space": 214748364800,
+        "agent_config_state": "Enabled",
+        "agent_state": "Idle",
+        "resources": ["windows"],
+        "environments": [],
+        "build_state": "Idle",
+        "agent_version": "25.3.0",
+        "agent_bootstrapper_version": "25.3.0"
+      }
+    ]
+  }
+}
