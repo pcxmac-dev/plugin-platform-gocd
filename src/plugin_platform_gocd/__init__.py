@@ -164,7 +164,7 @@ class GocdPlugin(MachinePlugin):
     # what it attaches to (plugin API 2.2): GoCD's REST API, and the parts of Windows and systemd it finds GoCD by
     # (apis.py: each one's pages, parts and calls)
     apis = cards.APIS
-    order = 780
+    order = 771  # the Continuous Integration plugins in the user's naming: Jenkins 770, GoCD 771, Buildbot 772
     ICON = "gocd"
     SECTION = "ci"  # drawn under the platform's Continuous Integration plugins (Machine plugins on an older one)
     HOOKS = (*MachinePlugin.HOOKS, "refresh", "schedule", "pause", "unpause")

@@ -23,7 +23,7 @@ def test_the_plugin_conforms_to_the_class_contract():
     found = assert_module_conforms(module)
     assert [p.name for p in found] == ["gocd"] and all(p.api == "2.2" and not p.is_record for p in found)
     p = found[0]
-    assert (p.SYSTEM, p.KIND, p.title, p.order) == ("platform", "machine", "GoCD", 780)
+    assert (p.SYSTEM, p.KIND, p.title, p.order) == ("platform", "machine", "GoCD", 771)
     assert p.interface()["apis"] == [a.name for a in p.apis]
 
 
