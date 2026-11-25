@@ -32,10 +32,10 @@ PASSWD = "config/liminal.passwd"  # inside /godata
 CONFIG = "config/cruise-config.xml"
 PINS = {
     "linux": {
-        "server": dict(ref="docker.io/gocd/gocd-server:v26.2.0", digest=UNREAD, system="linux",
+        "server": dict(ref="docker.io/gocd/gocd-server:v26.2.0", digest="sha256:a82aa7f1ab23305bb44a94dd87f4f8223900c63029f16414b475e177d3c1f20e", size=254683821, system="linux",
                        platforms=["linux/amd64", "linux/arm64"], version="26.2.0", licence="Apache-2.0",
                        page=HUB + "gocd/gocd-server", tar=True),
-        "agent": dict(ref="docker.io/gocd/gocd-agent-ubuntu-24.04:v26.2.0", digest=UNREAD, system="linux",
+        "agent": dict(ref="docker.io/gocd/gocd-agent-ubuntu-24.04:v26.2.0", digest="sha256:6e74790f0d35b61c3dc8963eaf99f36ac71c49c864abe074423fb58f77a17687", size=145683649, system="linux",
                       platforms=["linux/amd64", "linux/arm64"], version="26.2.0", licence="Apache-2.0",
                       page=HUB + "gocd/gocd-agent-ubuntu-24.04", tar=True),
     },
