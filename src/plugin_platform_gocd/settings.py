@@ -92,7 +92,7 @@ def here(url: str) -> bool:
         return True
 
 
-def parse(values: Mapping[str, str]) -> Config:
+def parse(values: Mapping[str, str], default: str = "") -> Config:
     """The settings from their values by variable (those not set left out or empty)."""
     v = {n: str(values.get(n) or "").strip() for n in NAMES}
     present = frozenset(n for n in NAMES if v[n])
@@ -106,7 +106,7 @@ def parse(values: Mapping[str, str]) -> Config:
                         "again as GoCD gave it (nothing is sent with it)")
         token = ""
     try:
-        url = address(v[URL])
+        url = address(v[URL] or default)
     except ValueError as e:
         said = scrub(str(e), (v[TOKEN],) if v[TOKEN] else ())  # an address typed wrong is quoted: never with the token
         problems.insert(0, said if said.startswith(URL) else f"{URL}: {said}")
@@ -118,14 +118,14 @@ def parse(values: Mapping[str, str]) -> Config:
     return Config(url=url, user=user, token=token, present=present, problems=tuple(problems))
 
 
-def read(login=None) -> Config:
+def read(login=None, default: str = "") -> Config:
     """The settings as `login` furnishes them (the login the platform lends the plugin), else an EnvironmentLogin's: the
     variables set, by their pairs' names. A login that cannot be asked furnishes none, says so, and nothing is asked of
-    GoCD."""
+    GoCD. `default` (0.2.0): where GoCD is asked when GOCD_URL is not set: its container's port at its here."""
     asked = login if login is not None else EnvironmentLogin()
     try:
         values = asked.variables(NAMES) or {}
     except Exception as e:  # noqa: BLE001 - a login that cannot be asked: nothing set, and why (its type, never values)
         return Config(url="", problems=(f"the settings could not be read from the login: {type(e).__name__}",),
                       read_ok=False)
-    return parse(values)
+    return parse(values, default)

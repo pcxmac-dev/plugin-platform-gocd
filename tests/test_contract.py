@@ -35,9 +35,11 @@ def test_it_is_drawn_under_the_platforms_continuous_integration_plugins():
 
 def test_its_hooks_are_the_machine_kinds_and_its_own():
     p = module.MACHINE
-    assert set(p.interface()["hooks"]) == {"present", "status", "refresh", "schedule", "pause", "unpause"}
+    assert set(p.interface()["hooks"]) == {"present", "status", "refresh", "schedule", "pause", "unpause", "hosts",
+                                           "service_install", "service_change", "service_carry", "service_log",
+                                           "service_forget"}
     assert p.HOOKS[-4:] == ("refresh", "schedule", "pause", "unpause")
-    assert p.STEPS == () and getattr(p, "JOB_HOOKS", ()) == ()  # nothing installed, started or stopped: no job
+    assert p.STEPS == () and p.JOB_HOOKS == ("service_carry",)  # its containers' carry, the one job
     assert not p.gives("setup") and not p.gives("run") and not p.gives("instances")
 
 
@@ -72,8 +74,8 @@ def test_its_icon_is_one_the_platforms_page_draws():
 
 
 def test_its_version_floor_and_entry_point_are_pyprojects():
-    assert re.search(r'^version = "([^"]+)"', PYPROJECT, re.M).group(1) == module.__version__ == "0.1.0"
-    assert re.search(r'"liminal-libs>=([0-9.]+)"', PYPROJECT).group(1) == "1.62.0"  # machines/endpoint.py's
+    assert re.search(r'^version = "([^"]+)"', PYPROJECT, re.M).group(1) == module.__version__ == "0.2.0"
+    assert re.search(r'"liminal-libs>=([0-9.]+)"', PYPROJECT).group(1) == "1.94.0"  # ContainedService
     assert tuple(int(x) for x in liminal_libs.__version__.split(".")[:2]) >= (1, 62)
     assert '[project.entry-points."liminal.providers"]\ngocd = "plugin_platform_gocd"' in PYPROJECT
 
@@ -83,5 +85,5 @@ def test_what_it_says_of_its_interface_is_sound():
     read is no job and accepts no refusal, every hook it defines says what it is, its notes are short."""
     internal = pytest.importorskip("liminal_libs.internal")
     assert internal.problems(module.MACHINE) == []
-    assert module.GocdPlugin.READ_HOOKS == ("refresh",)
+    assert module.GocdPlugin.READ_HOOKS == ("refresh",)  # with its base's reads (they add up)
     assert 1 <= len(module.MACHINE.INTERNAL_NOTES) <= 40 and all(len(n) <= 400 for n in module.MACHINE.INTERNAL_NOTES)

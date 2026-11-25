@@ -4,14 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plugin-platform-gocd"
-version = "0.1.0"  # the plugin's own release (CHANGELOG.md); the app shows it on the Plugins view
+version = "0.2.0"  # the plugin's own release (CHANGELOG.md); the app shows it on the Plugins view
 description = "GoCD for Liminal: the GoCD server here or at its address, its version, its pipelines with their last runs and its agents, and a pipeline run, paused or unpaused once the platform's page confirms it."
 readme = "README.md"
 requires-python = ">=3.10"
 # the library it plugs into (the machine kind: liminal_libs.machines, plugin API 2.2: what it attaches to, its API
 # cards): liminal-libs 1.62.0 brings machines/endpoint.py, the client GoCD is asked with (plain http to this machine
 # alone, no redirect followed, every answer bounded, the token taken out of every word an error says)
-dependencies = ["liminal-libs>=1.62.0"]
+# 1.94.0: ContainedService, the base it is built on (its containers through a container plugin's plans)
+dependencies = ["liminal-libs>=1.94.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

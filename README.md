@@ -1,5 +1,11 @@
 # plugin-platform-gocd
 
+0.2.0 (liminal-libs 1.94.0's ContainedService): GoCD runs only as containers, each change a plan of the container
+plugin's that you approve on the page. Install… puts GoCD's server and an agent in containers through the container
+plugin you pick, its sign-in seeded as a hash of `GOCD_ADMIN_PASSWORD`, on this PC alone until that sign-in answers
+(then Expose…). The native install steps below describe a GoCD of your own, which is still found and read; this plugin
+installs nothing natively.
+
 GoCD for Liminal: the GoCD server on this machine or at its address, its version, its pipelines with their last runs
 and its agents with what each builds, and a pipeline run, paused or unpaused once the platform's page confirms it.
 

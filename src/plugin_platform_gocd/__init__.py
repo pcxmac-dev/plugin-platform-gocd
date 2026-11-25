@@ -20,7 +20,14 @@ What it changes, each once the platform's page has confirmed it, and asked from 
 pipeline run now, paused with a cause, or unpaused. Nothing is installed, started or stopped in this release: where
 GoCD is not here, the page says how to install it. The settings are read through the login the plugin is lent
 (settings.py), and the token is never said, logged or returned: only whether it is set. The plugin holds no process
-and no thread between asks, and forgets what it read when detached."""
+and no thread between asks, and forgets what it read when detached.
+
+0.2.0 (Monday list item 34; service-containers-design §5.3, the user's answers of 2026-11-25: "Containers only",
+"Containers too", "Seeded, PC-only first"): built on the library's ContainedService. GoCD's server and an agent beside it
+are installed, started, stopped, updated and removed only as containers, through the container plugin you pick, in its
+plans you approve on the page (recipe.py). Its sign-in is seeded before the first start (a hash of GOCD_ADMIN_PASSWORD,
+never the password); it runs on this PC alone until that sign-in answers, then Expose… opens it to your network. Its
+data sharing with its makers is switched off once it answers. A GoCD you installed yourself is still found and read."""
 from __future__ import annotations
 
 import threading
@@ -28,16 +35,20 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from liminal_libs.machines.plugin import MachinePlugin
+import base64
+
+from liminal_libs.instances import Refusal
+from liminal_libs.machines.containedservice import ContainedService, Pace
+from liminal_libs.machines.endpoint import Endpoint, EndpointError
 from liminal_libs.machines.world import size_words
 
 from . import apis as cards
-from . import finders, settings
+from . import finders, recipe, settings
 from .finders import Finder, Install
 from .server import (MAX_CAUSE, PIPELINE, VERSIONS, GocdError, Pipeline, Server, agents_of, message_of, notes_of,
                      pipelines_of, version_of, version_words)
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 READ_S = 30.0  # what was read is kept this long: the page asks every few seconds; a change reads again at once
 SOON_S = 5.0  # kept this long instead while GoCD still builds its dashboard (its 202): the next look asks again
 AWAIT_S = 5.0  # a second asker waits this long for a read under way, then is answered with what was read last
@@ -151,7 +162,7 @@ class _Runtime:
         self.generation = 0  # moved on by each forgetting
 
 
-class GocdPlugin(MachinePlugin):
+class GocdPlugin(ContainedService):
     """GoCD's server for the platform: present when it is installed here or answers at its address, valid when it
     answers and lets the plugin in (with its token, or asking for none)."""
 
@@ -167,7 +178,8 @@ class GocdPlugin(MachinePlugin):
     order = 771  # the Continuous Integration plugins in the user's naming: Jenkins 770, GoCD 771, Buildbot 772
     ICON = "gocd"
     SECTION = "ci"  # drawn under the platform's Continuous Integration plugins (Machine plugins on an older one)
-    HOOKS = (*MachinePlugin.HOOKS, "refresh", "schedule", "pause", "unpause")
+    HOOKS = (*ContainedService.HOOKS, "refresh", "schedule", "pause", "unpause")
+    LAN_FIRST = False  # seeded sign-in, this PC alone first (the user, 2026-11-25: "Seeded, PC-only first")
     # what it says of the interface it shares (the Internal API tab, liminal-libs 1.63.0): Read again only reads; the
     # three changes are GoCD's
     READ_HOOKS = ("refresh",)
@@ -183,12 +195,15 @@ class GocdPlugin(MachinePlugin):
         "read under way.",
         "Its three changes (schedule, pause, unpause) are asked from its page alone (PAGE_ONLY_HOOKS): another "
         "plugin's ask of one is refused, and each is sent once the page has confirmed it.",
-        "Nothing is installed, started or stopped in this release: where GoCD is not here, its page says how to "
-        "install it.",
+        "Its containers are asked of a container plugin's plans alone (hosting, service_plan, apply_plan): Install… "
+        "and every change are its page's alone; it opens to your network only once its seeded sign-in answers.",
     )
     keys = settings.KEYS  # its settings, kept through the platform's login
 
-    def __init__(self, finder: Finder | None = None, transport=None, clock=None, wall=None):
+    def __init__(self, finder: Finder | None = None, transport=None, clock=None, wall=None, pace: Pace | None = None,
+                 pins=None):
+        ContainedService.__init__(self, pace)
+        self._pins = pins  # recipe.PINS unless a test's
         self._finder = finder  # where GoCD is installed (finders.Finder, a test's stand-ins in it); else this machine's
         self._transport = transport  # the Endpoint's transport (a test's stand-in GoCD); else the requests package
         self._clock = clock or time.monotonic
@@ -197,7 +212,7 @@ class GocdPlugin(MachinePlugin):
 
     # -- reading ---------------------------------------------------------------------------------------------------
     def _config(self) -> settings.Config:
-        return settings.read(getattr(self, "login", None))
+        return settings.read(getattr(self, "login", None), self.address())
 
     def _find(self) -> Install:
         try:
@@ -312,6 +327,63 @@ class GocdPlugin(MachinePlugin):
             self._rt.reading = None
             self._rt.generation += 1
 
+    # -- its containers (ContainedService) ------------------------------------------------------------------------
+    def _admin_password(self) -> str:
+        try:
+            got = (self.login.variables([recipe.ADMIN_PASSWORD]) or {}) if self.login is not None else {}
+        except Exception:  # noqa: BLE001 - a login that cannot be asked: none set
+            return ""
+        return str(got.get(recipe.ADMIN_PASSWORD) or "")
+
+    def spec_for(self, system, name, options):
+        """GoCD's recipe (recipe.py): its server, its sign-in seeded as a hash, and an agent beside it."""
+        return recipe.spec(system, name, options, "" if options.get("fit") else self._admin_password(), self._pins)
+
+    def _here_server(self, hosted, token: str = "") -> Server:
+        url = settings.address(self.address(hosted))
+        return Server(url, token, transport=self._transport, note=self._note)
+
+    def ready(self, hosted):
+        """Whether GoCD's server answers at its container's port: its version (which GoCD gives anyone)."""
+        try:
+            self._here_server(hosted).read("version")
+        except (GocdError, ValueError) as e:
+            return False, str(e)
+        return True, ""
+
+    def lan_ready(self, hosted):
+        """Whether its seeded sign-in answers: its dashboard refused to a request without it."""
+        try:
+            self._here_server(hosted).read("dashboard")
+        except GocdError as e:
+            if e.kind == "refused":
+                return True, ""
+            return False, str(e)
+        except ValueError as e:
+            return False, str(e)
+        return False, "GoCD lets anyone read its dashboard: its sign-in is not on, so it stays on this PC"
+
+    def after(self, action, hosted, line):
+        """Once installed: GoCD's data sharing with its makers switched off (PATCH /api/data_sharing/settings, as its
+        admin, to its here alone)."""
+        self._forget()
+        if action != "install":
+            return []
+        password = self._admin_password()
+        if not password:
+            return [f"its data sharing is not switched off: {recipe.ADMIN_PASSWORD} is not set"]
+        basic = base64.b64encode(f"{recipe.ADMIN}:{password}".encode("utf-8")).decode("ascii")
+        try:
+            at = Endpoint(settings.address(self.address(hosted)), transport=self._transport,
+                          headers={"Accept": "application/vnd.go.cd.v1+json", "Authorization": f"Basic {basic}"})
+            at.answer("PATCH", "/api/data_sharing/settings", json={"allow": False})
+        except (EndpointError, Refusal, ValueError) as e:
+            said = str(e).replace(password, "<hidden>").replace(basic, "<hidden>")
+            return [f"its data sharing could not be switched off ({said[:200]}): Admin › Server Configuration does"]
+        line("GoCD's data sharing with its makers switched off")
+        return ["its data sharing switched off; sign in as admin with GOCD_ADMIN_PASSWORD, make a personal access "
+                "token, set GOCD_TOKEN; then enable its agent on its Agents page"]
+
     def detach(self) -> None:
         """Detached (the platform ending, the plugin turned off): what it read and what its asks came to are
         forgotten; nothing of its own was running."""
@@ -325,6 +397,8 @@ class GocdPlugin(MachinePlugin):
     def present(self) -> bool:
         """Whether a GoCD server is installed here (its Windows service or folder; its systemd unit, folder or init
         script on Linux) or answers at its address (GOCD_URL)."""
+        if self.service_present():
+            return True
         kept = self._kept()
         if kept is not None:
             return kept.present
@@ -341,12 +415,19 @@ class GocdPlugin(MachinePlugin):
         more = [x for x in r.problems if x not in why]  # what of the settings was not taken (a token pasted wrong)
         if why and more:
             why += f" ({'; '.join(more)})"
-        out: dict = {"present": r.present, "summary": self._summary(r), "valid": r.let_in, "why": why}
+        out: dict = {"present": r.present or self.service_present(), "summary": self._summary(r),
+                     "valid": r.let_in or self.service_valid(), "why": ""}
+        if why:
+            out["note"] = why  # said, never invalid: it can be placed in a container
         out.update(self._facts(r))
         out["tables"] = self._tables(r)
         out["forms"] = self._forms(r)
         out["actions"] = [{"hook": "refresh", "args": [], "title": "Read again",
                            "note": f"asks GoCD again now (what was read is kept {READ_S:g} s)"}]
+        if self.app is not None:  # where it can run, asked of the container plugins through its app
+            svc = self.service_status()
+            out["tables"] += svc.get("tables") or []
+            out["forms"] += svc.get("forms") or []
         trouble = ([x for x in (r.pipelines_trouble, r.agents_trouble) if x] + list(r.problems)) if r.let_in else []
         if trouble:
             out["problem"] = "; ".join(trouble)
@@ -530,8 +611,9 @@ class GocdPlugin(MachinePlugin):
                 return (f"nothing answers at {r.url}: {r.trouble}; is GoCD running there, and is {settings.URL} its "
                         "address?")
             if not r.install.installed:
-                return (f"GoCD is not installed here, and nothing answers at {r.url}: {r.trouble}; the table Install "
-                        f"GoCD says how to install it, or set {settings.URL} to where your GoCD answers")
+                return (f"GoCD is not installed here, and nothing answers at {r.url}: {r.trouble}; Install… it in a "
+                        f"container (below), or install it yourself (gocd.org/download) and set {settings.URL} to "
+                        "where your GoCD answers")
             i = r.install
             if i.state in ("running", "starting", "resuming"):
                 return (f"{i.how} is {i.state}, yet nothing answers at {r.url}: {r.trouble}; GoCD takes a minute or "
@@ -565,18 +647,8 @@ class GocdPlugin(MachinePlugin):
         # how to install GoCD here, where it is not and nothing of its answers at this machine's address; for an
         # address on another machine (or a read under way) the tables say why they are not read instead
         if not r.install.installed and not r.answered and r.local and r.kind != "reading":
-            return [self._install_table(r)]
+            return []  # 0.2.0: Install… in a container below; installing it yourself is a line of its note
         return [self._pipelines_table(r), self._agents_table(r)]
-
-    def _install_table(self, r: Reading) -> dict:
-        rows = [[system, how, where] for system, how, where in finders.HOW]
-        at = (f"nothing answers at {r.url}" if r.kind == "offline" else self._unasked(r) if r.kind == "settings"
-              else f"GoCD is not read at {r.url}")
-        return {"title": "Install GoCD", "rows": rows,
-                "note": (f"GoCD's server is not installed here, and {at}. This release installs and starts nothing: "
-                         "each system's way, and where it is told whole. Once it runs, set "
-                         f"{settings.TOKEN} if it asks you to sign in, or {settings.URL} for a GoCD elsewhere."),
-                "columns": [{"title": "System"}, {"title": "How"}, {"title": "Where"}], "empty": ""}
 
     @staticmethod
     def _not_read(r: Reading, trouble: str) -> str:

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.0 (2026-11-25)
+
+GoCD in containers (Monday list item 34; service-containers-design §5.3, with the user's answers of 2026-11-25:
+"Containers only", "Containers too", "Seeded, PC-only first", reporting to the makers off, images pinned by digest).
+Needs liminal-libs>=1.94.0 (ContainedService).
+
+- **Built on ContainedService**: GoCD's server and an agent beside it are installed, started, stopped, updated,
+  removed and their data deleted only as containers, through the container plugin you pick, each a plan of that
+  plugin's you approve on the page; its page lists where it can run and why a target is not offered.
+- **Its recipe** (recipe.py): the server (port 8153 under /go, /godata and /home/go in volumes, at most 2 GB) and an
+  agent (`GO_SERVER_URL` on the service's own network; GoCD lists it as pending until you enable it). Linux images
+  alone (no Windows image from its makers: not yet, decision 14), each by tag and digest; the digests are not read yet
+  (UNREAD), and Install… refuses until a release reads them from Docker Hub.
+- **Its sign-in, seeded**: before the first start, into the new /godata volume alone, a `cruise-config.xml` naming the
+  password-file authorization with `admin` as its administrator, and a password file holding base64 of the SHA-1 of
+  `GOCD_ADMIN_PASSWORD` (12 characters at least, through the login): the password is never written. Install… refuses
+  without it. It is installed on this PC alone (127.0.0.1:8153): Install… offers no "your network", and Expose…
+  opens it only once its dashboard is refused to a request without a sign-in.
+- **Its data sharing** with its makers switched off once it answers (`PATCH /api/data_sharing/settings`, as admin, to
+  127.0.0.1 alone).
+- Its address: `GOCD_URL` when set, else its container's port. A GoCD you installed yourself is found and read as
+  before; the native install table is gone (a line says where to get it). Valid while it can be placed: not answering
+  is a note.
+- To check when the pins are read: the schema version the seed names (115, migrated upward by GoCD), the agent image's
+  name, and whether GoCD's file sign-in should take a PBKDF2 hash instead of SHA-1.
+- CI: the workflow is plugin-platform-sqlite's.
+
 ## 0.1.0 (2026-11-23)
 
 The first release: GoCD for the platform's Continuous Integration plugins (the user, 2026-11-22: a new class of
