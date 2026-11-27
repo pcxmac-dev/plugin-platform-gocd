@@ -30,13 +30,13 @@ icon is named `gocd`.
   GoCD not listed; each one's group, its latest run and that run's stages, paused or locked), the first read that
   needs a user, so its answer says whether GoCD lets the plugin in (with the token, or asking for none: a GoCD without
   security); and its agents (`GET /go/api/agents`: host, system, state, free or building and what). One GET of each,
-  each with GoCD's versioned Accept header, a short wait and no retry; what was read is kept 30 s (the page asks every
-  few seconds; a change reads again at once, a read begun before it kept by no one; Read again asks now), 5 s while
-  GoCD still builds its dashboard after it starts (its 202, said in its words). A second asker waits 5 s at most for a
-  read under way, then is answered with what was read last. The dashboard is read up to 16 MB (some four thousand
-  pipelines; a table shows its first 200 rows), and a larger one is said so. Plain http goes to this machine alone
-  (https to another), no redirect is followed (one is said, with where it pointed, the token taken out of it, and that
-  address never asked), and a failure is said in words on the page.
+  each with GoCD's versioned Accept header, a short wait and no retry, when you ask Read again on its page and after a
+  change asked there (0.2.1: Who may ask, below); a read begun before a change is kept by no one. While GoCD still
+  builds its dashboard after it starts (its 202, said in its words), Read again asks it once more. A second read
+  waits 5 s at most for one under way, then is answered with what was read last. The dashboard is read up to 16 MB
+  (some four thousand pipelines; a table shows its first 200 rows), and a larger one is said so. Plain http goes to
+  this machine alone (https to another), no redirect is followed (one is said, with where it pointed, the token taken
+  out of it, and that address never asked), and a failure is said in words on the page.
 - **The changes**, each through a form the page confirms first, and asked from that page alone (`PAGE_ONLY_HOOKS`:
   another plugin's ask is refused): a pipeline run now (`POST /go/api/pipelines/{name}/schedule`), paused with a cause
   (`…/pause`) or unpaused (`…/unpause`), each sent once with `X-GoCD-Confirm: true`; GoCD's refusal (a paused pipeline,
@@ -52,6 +52,32 @@ It is valid when GoCD answers and lets it in. Otherwise the page says why: not i
 service stopped (and how to start it), GoCD asking who you are (set `GOCD_TOKEN`), a token refused, a GoCD without
 security refusing any token (remove `GOCD_TOKEN`), something before GoCD refusing even its version, an API this GoCD
 does not have at the version asked, a redirect not followed.
+
+## Who may ask
+
+Since 0.2.1 (the review of 2026-11-26, F1; the user's "Page-only" for reads made with a key): **Read again**
+(`refresh`) is the one hook that reads GoCD, beside its three changes, each of which reads anew what was read before
+it. All four are asked only from the plugin's page (`PAGE_ONLY_HOOKS`): another plugin's ask and an ask that names no
+one are refused, and liminal-platform asks its login whether you are at the page. A read sends your token, and what
+comes back is what GoCD shows to you: its pipelines, their runs, its agents. `present` and `status`, which anyone on
+this machine may ask, send GoCD nothing: the status says what was read last, and when, or that GoCD was not read yet.
+
+What follows from it:
+
+- Nothing is read until you ask: the plugin reads nothing on its own, and what its page shows is as old as its "read
+  at" says. (Before 0.2.1 the status read again once 30 s were over, 5 s while GoCD still built its dashboard, for
+  whoever asked it; and where GoCD is not installed here, `present` read too.)
+- Before any read the page still says whether GoCD's server is installed here and its service's state (`finders.py`:
+  no key and no rights are needed, and nothing is started), where GoCD would be asked, and what of the settings could
+  not be taken.
+- After a change asked on the page, made or refused, GoCD is read anew by the change itself, so the page shows the
+  pipeline as it is then; when that read cannot be made, the page says not read yet rather than what it showed before
+  the change.
+- A reading is dropped once the settings name another address, user or token (the login is asked, never GoCD), and
+  forgotten after each step of its container.
+- What was read last is still part of the status, which anyone here may ask (the platform draws the plugin's page from
+  it): GoCD's version, your user name and the two tables as they were last read, as the cloud plugins' statuses carry
+  what their page read.
 
 ## Its settings
 
@@ -85,10 +111,10 @@ let the plugin in, the requests made and the last answer, what GoCD said of an A
 
 ## Its hooks
 
-`present` (installed here, or answering at its address), `status` (the summary, the facts, `tables`, `forms`,
-`actions`), `refresh()` (GoCD asked again now), `schedule(pipeline)`, `pause(pipeline, reason)` and
-`unpause(pipeline)`; the last three are asked from its page alone (`PAGE_ONLY_HOOKS`, read by liminal-libs 1.66.0 and
-later).
+`present` (placed in a container, installed here, or answering when it was last read) and `status` (the summary, the
+facts, `tables`, `forms`, `actions`, as last read), which ask GoCD nothing; `refresh()` (GoCD asked now),
+`schedule(pipeline)`, `pause(pipeline, reason)` and `unpause(pipeline)`, the four asked from its page alone
+(`PAGE_ONLY_HOOKS`, read by liminal-libs 1.66.0 and later; `refresh` since 0.2.1).
 
 ## Its tests
 

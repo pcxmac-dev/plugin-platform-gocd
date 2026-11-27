@@ -19,10 +19,10 @@ asked answers as though the API were not there (404). The plugin was written for
     POST /api/pipelines/{name}/unpause    v1  the pipeline unpaused
 
 Every POST says X-GoCD-Confirm: true, GoCD's guard against a request a page was led to send. Each request is sent once
-(a look that failed is the next look's to repeat; a change that got no answer may have been done), and `note` is told
-what each came to, for the plugin's api_facts. What GoCD says of an API version it means to retire (its X-GoCD-API-*
-headers) is kept beside the answer (`notes_of`). A GoCD without security takes no token: it refuses any, on every API
-(401: "... since security has been disabled on this server"), which GocdError.unsecured says."""
+(a read that failed is the next Read again's to repeat; a change that got no answer may have been done), and `note` is
+told what each came to, for the plugin's api_facts. What GoCD says of an API version it means to retire (its
+X-GoCD-API-* headers) is kept beside the answer (`notes_of`). A GoCD without security takes no token: it refuses any,
+on every API (401: "... since security has been disabled on this server"), which GocdError.unsecured says."""
 from __future__ import annotations
 
 import re
@@ -138,7 +138,7 @@ class Server:
         if api == "dashboard" and answer.status == 202:
             said = message_of(answer.data) or "no words came back"
             raise GocdError(scrub(f"GET {self.prefix}{path}: HTTP 202: {said} (GoCD is still building its dashboard, "
-                                  "as it does once after it starts: asked again at the next look)", self._secrets),
+                                  "as it does once after it starts: Read again asks it once more)", self._secrets),
                             202, "loading")
         return answer
 

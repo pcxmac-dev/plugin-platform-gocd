@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.1 (2026-11-27)
+
+One finding of the review of 2026-11-26 (item 14; plugins-services F1), a P2: GoCD was read with your token for anyone
+who asked. The user's decision of 2026-11-26 for reads made with a key: "Page-only".
+
+- **Read again is asked only from its page**: `refresh` is in `PAGE_ONLY_HOOKS` (beside its three changes), no longer
+  a read anyone here could ask (`READ_HOOKS`). Another plugin's ask and an ask that names no one are refused, and
+  liminal-platform asks its login whether you are at the page. It is the one hook that reads, beside a change.
+- **The status reads nothing**: `status` and `present`, which anyone on this machine may ask, send GoCD nothing. The
+  status says what was read last and when, or "GoCD at … : not read yet (Read again asks it)", with GoCD's server as
+  found here (finders.py's look, which needs no key and no rights). Before, the status itself read once its 30 s were
+  over (5 s while GoCD still built its dashboard), and `present` read where GoCD is not installed here, so any program
+  on this machine could have GoCD asked with your token and be handed its pipelines, their runs and its agents.
+- **A change reads anew itself**: asked on the page where GoCD was read, a run, a pause or an unpause reads GoCD again
+  once it is answered, made or refused (it used to forget what was read, for the status to read anew); a read that
+  cannot be made then leaves GoCD not read, never as it was before the change. A change asked where nothing was read
+  reads nothing after it.
+- **A reading is its settings' own**, as before by their fingerprint: dropped once they name another address, user or
+  token (the login is asked, never GoCD). `api_facts` drops it the same way now.
+- Gone with the status's own read: `READ_S` and `SOON_S`, a status waiting for another's read under way, and its "is
+  being read" page (a second Read again still waits 5 s at most, then says what was read last, or that GoCD is being
+  read). A dashboard GoCD still builds says "Read again asks it once more" where it said "asked again at the next
+  look".
+- Still so, and said in the README: what was read last is part of the status, which anyone here may ask (the platform
+  draws the page from it), as the cloud plugins' is.
+- Tests: `tests/test_who_asks.py` through the library's App (Read again and a change refused to another plugin and to
+  no one, and read from the page; status and present asked by each of them before a read and after: nothing sent; no
+  hook left undeclared); the status reading nothing a minute or a day after a read; a reading dropped for other
+  settings; a read under way while a change is made kept by no one. Each part taken out once fails one of them.
+
 ## 0.2.0 (2026-11-25)
 
 GoCD in containers (Monday list item 34; service-containers-design §5.3, with the user's answers of 2026-11-25:

@@ -3,7 +3,7 @@ plugins (the user, 2026-11-22: a new class of platform plugins, Continuous Integ
 GoCD and Buildbot). Its SECTION is "ci": a platform that draws that section shows it under Continuous Integration
 plugins, an older one under Machine plugins.
 
-What it reads, when the platform asks and never on its own:
+What it reads, never on its own:
 - whether GoCD's server is installed here and its service's state, starting nothing (finders.py: Windows' service Go
   Server and %ProgramFiles%\\Go Server; on Linux systemd's go-server.service, /usr/share/go-server and
   /etc/init.d/go-server);
@@ -11,10 +11,18 @@ What it reads, when the platform asks and never on its own:
   asked without the token (the token goes nowhere before GoCD has answered as GoCD); then its pipelines with their
   last runs (the dashboard: the first read that needs a user, so its answer says whether GoCD lets the plugin in, with
   its personal access token, GOCD_TOKEN, sent as a bearer token, or asking for none, a GoCD without security) and its
-  agents with what they build. One GET of each, kept READ_S (the page asks every few seconds; a change reads again at
-  once; Read again asks now; while GoCD still builds its dashboard, SOON_S), through server.py: the library's
-  Endpoint, so plain http to this machine alone, no redirect followed, every answer bounded. A second asker waits
-  AWAIT_S at most for a read under way, then is answered with what was read last.
+  agents with what they build. One GET of each, when you ask Read again on its page and after a change asked there
+  (0.2.1), through server.py: the library's Endpoint, so plain http to this machine alone, no redirect followed, every
+  answer bounded. A second read waits AWAIT_S at most for one under way, then is answered with what was read last.
+
+Who may ask a read (0.2.1; the review of 2026-11-26, F1; the user, 2026-11-26, for reads made with a key: "Page-only"):
+Read again (`refresh`) is the one hook that reads GoCD, beside its three changes, each of which reads anew what was
+read before it; all four are asked only from the plugin's page (PAGE_ONLY_HOOKS). A read sends your token, and what
+comes back is what GoCD shows to you (its pipelines, their runs, its agents). `present` and `status`, which anyone on
+this machine may ask, send GoCD nothing: they say what was read last, or that GoCD was not read yet, with GoCD's server
+as found here (finders.py, which needs no key and no rights and starts nothing). Before 0.2.1 the status itself read
+GoCD once its 30 s were over, and `refresh` was a read anyone could ask, so any program here could have GoCD asked with
+your token.
 
 What it changes, each once the platform's page has confirmed it, and asked from that page alone (PAGE_ONLY_HOOKS): a
 pipeline run now, paused with a cause, or unpaused. Nothing is installed, started or stopped in this release: where
@@ -48,10 +56,10 @@ from .finders import Finder, Install
 from .server import (MAX_CAUSE, PIPELINE, VERSIONS, GocdError, Pipeline, Server, agents_of, message_of, notes_of,
                      pipelines_of, version_of, version_words)
 
-__version__ = "0.2.0"
-READ_S = 30.0  # what was read is kept this long: the page asks every few seconds; a change reads again at once
-SOON_S = 5.0  # kept this long instead while GoCD still builds its dashboard (its 202): the next look asks again
-AWAIT_S = 5.0  # a second asker waits this long for a read under way, then is answered with what was read last
+__version__ = "0.2.1"
+AWAIT_S = 5.0  # a second read waits this long for one under way, then is answered with what was read last
+UNREAD = "not read yet (Read again asks it)"  # the summary's end before any read (0.2.1: the status reads nothing)
+ASKS = "Read again asks GoCD"  # why its tables are empty before any read
 ROWS = 200  # a table's rows at most
 CAUSE = "paused from Liminal's platform"  # a pause's cause when none is given
 TRIGGERED = "triggered by "  # how GoCD's dashboard says who started a run: "Triggered by changes", "Triggered by admin"
@@ -110,9 +118,10 @@ class Reading:
     be taken; GoCD's server as found here; whether the login answered, and whether the address is this machine's; its
     version (None: not read), whether something of GoCD's answered (its version, or a refusal of who asked), whether
     it let the plugin in (its first read that needs a user answered past its sign-in), why not and its kind
-    (server.GocdError's; "settings": nothing asked; "reading": a read begun earlier has not ended), whether GoCD said
-    it has no security (so it refused the token); then its pipelines (None: not read; `loading`: GoCD still builds its
-    dashboard) and its agents (None: not read) and why not, and what GoCD said of the API versions asked."""
+    (server.GocdError's; "settings": nothing asked; "reading": a read begun earlier has not ended; "unread", 0.2.1:
+    no read at all, what the status says before Read again was asked), whether GoCD said it has no security (so it
+    refused the token); then its pipelines (None: not read; `loading`: GoCD still builds its dashboard) and its agents
+    (None: not read) and why not, and what GoCD said of the API versions asked."""
 
     at: float
     when: float
@@ -138,15 +147,9 @@ class Reading:
     notes: tuple[tuple[str, str, str], ...] = field(default=())
 
     @property
-    def keep_s(self) -> float:
-        """How long it is kept: READ_S, or SOON_S while GoCD still builds its dashboard."""
-        return SOON_S if self.loading else READ_S
-
-    @property
     def present(self) -> bool:
-        """Whether GoCD is there: installed here, or something of its answering at its address; taken to be while a
-        read begun earlier is under way (that read says)."""
-        return self.install.installed or self.answered or self.kind == "reading"
+        """Whether GoCD is there: installed here, or something of its answering at its address when it was read."""
+        return self.install.installed or self.answered
 
 
 class _Runtime:
@@ -156,7 +159,7 @@ class _Runtime:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.reading_lock = threading.Lock()  # one read at a time: a second asker waits AWAIT_S at most
+        self.reading_lock = threading.Lock()  # one read at a time: a second one waits AWAIT_S at most
         self.reading: Reading | None = None
         self.seen = Seen()
         self.generation = 0  # moved on by each forgetting
@@ -180,21 +183,22 @@ class GocdPlugin(ContainedService):
     SECTION = "ci"  # drawn under the platform's Continuous Integration plugins (Machine plugins on an older one)
     HOOKS = (*ContainedService.HOOKS, "refresh", "schedule", "pause", "unpause")
     LAN_FIRST = False  # seeded sign-in, this PC alone first (the user, 2026-11-25: "Seeded, PC-only first")
-    # what it says of the interface it shares (the Internal API tab, liminal-libs 1.63.0): Read again only reads; the
-    # three changes are GoCD's
-    READ_HOOKS = ("refresh",)
     # the three changes are asked from its page alone, never by another plugin (liminal-libs 1.66.0, apps/asking.py:
-    # an older library does not read it)
-    PAGE_ONLY_HOOKS = ("schedule", "pause", "unpause")
+    # an older library does not read it). 0.2.1 (the review of 2026-11-26, F1; the user, 2026-11-26, for reads made
+    # with a key: "Page-only"): Read again too, the one hook that reads GoCD with your token. Another plugin's ask and
+    # an ask that names no one are refused, and liminal-platform asks its login whether you are at the page. It was a
+    # read anyone here could ask (READ_HOOKS). `present` and `status` stay anyone's (MachinePlugin's reads) and ask
+    # GoCD nothing.
+    PAGE_ONLY_HOOKS = ("schedule", "pause", "unpause", "refresh")
     INTERNAL_NOTES = (
         "Its settings (GOCD_URL, GOCD_USER, GOCD_TOKEN) are read through the login it is lent at every read and never "
         "kept: the token goes to GOCD_URL alone, as a bearer token, with the asks that need a user (not the version, "
         "which GoCD gives anyone), and is said nowhere.",
-        f"GoCD is asked only when its page or a hook asks: one GET of each API a read, kept {READ_S:g} s; no redirect "
-        f"is followed, and plain http goes to this machine alone. A second asker waits {AWAIT_S:g} s at most for a "
-        "read under way.",
-        "Its three changes (schedule, pause, unpause) are asked from its page alone (PAGE_ONLY_HOOKS): another "
-        "plugin's ask of one is refused, and each is sent once the page has confirmed it.",
+        "GoCD is read when you ask Read again from its page, and after a change asked there: one GET of each API a "
+        "read; no redirect is followed, and plain http goes to this machine alone. Its status and present ask GoCD "
+        f"nothing: they say what was read last. A second read waits {AWAIT_S:g} s at most for one under way.",
+        "Its three changes (schedule, pause, unpause) and Read again are asked from its page alone (PAGE_ONLY_HOOKS): "
+        "another plugin's ask of one is refused, and each change is sent once the page has confirmed it.",
         "Its containers are asked of a container plugin's plans alone (hosting, service_plan, apply_plan): Install… "
         "and every change are its page's alone; it opens to your network only once its seeded sign-in answers.",
     )
@@ -236,14 +240,32 @@ class GocdPlugin(ContainedService):
                 s.failed += 1
                 s.trouble = error[:300]
 
-    def _kept(self) -> Reading | None:
+    def _kept(self, config: settings.Config | None = None) -> Reading | None:
+        """What was read last, while the settings still name the address, the user and the token it was read with
+        (their fingerprint; `config`: the settings when the caller has read them; the login is asked, never GoCD):
+        other settings drop it."""
         with self._rt.lock:
             kept = self._rt.reading
-        return kept if kept is not None and self._clock() - kept.at < kept.keep_s else None
+        if kept is None:
+            return None
+        config = config if config is not None else self._config()
+        return kept if kept.fingerprint == config.fingerprint else None
 
-    def _read(self, fresh: bool = False) -> Reading:
-        """GoCD as found here and at its address, kept for the settings it was read with (READ_S; SOON_S while GoCD
-        still builds its dashboard; `fresh`: read now). While another read is under way it waits AWAIT_S for it at
+    def _shown(self) -> Reading:
+        """What the page shows, asking GoCD nothing (0.2.1): what was read last, else that GoCD was not read yet (kind
+        "unread"), with the settings as they are and GoCD's server as found here. Settings that name no address to ask
+        say so themselves (kind "settings")."""
+        config = self._config()
+        kept = self._kept(config)
+        if kept is not None:
+            return kept
+        if not config.url:
+            return self._ask(config, self._find())  # nothing to ask: the settings say why
+        return Reading(**self._base(config, self._find()), kind="unread", trouble=ASKS)
+
+    def _read(self) -> Reading:
+        """GoCD read now, as found here and at its address, and kept: asked by Read again, and by a change for what
+        was read before it, never by the status (0.2.1). While another read is under way it waits AWAIT_S for it at
         most, then is answered with what was read last (`_waiting`): a GoCD that answers slowly holds up no other
         asker. A read begun before a change was made, or before what was read was forgotten, is answered, not kept."""
         rt = self._rt
@@ -251,9 +273,6 @@ class GocdPlugin(ContainedService):
             return self._waiting()
         try:
             config = self._config()
-            kept = self._kept()
-            if kept is not None and not fresh and kept.fingerprint == config.fingerprint:
-                return kept
             with rt.lock:
                 generation = rt.generation
             reading = self._ask(config, self._find())
@@ -265,8 +284,8 @@ class GocdPlugin(ContainedService):
             rt.reading_lock.release()
 
     def _waiting(self) -> Reading:
-        """What a second asker is answered while a read is under way: what was read last for these settings, however
-        old; else that GoCD is being read (kind "reading"). Nothing is asked of GoCD."""
+        """What a second read is answered while one is under way: what was read last for these settings, however
+        old; else that GoCD is being read (kind "reading"). Nothing is asked of GoCD, and nothing is kept."""
         config = self._config()
         with self._rt.lock:
             last = self._rt.reading
@@ -326,6 +345,21 @@ class GocdPlugin(ContainedService):
         with self._rt.lock:
             self._rt.reading = None
             self._rt.generation += 1
+
+    def _again(self) -> None:
+        """After a change, made or refused: what was read before it goes (a read under way then is kept by no one),
+        and where GoCD had been read it is read anew, for the page that showed it and asked the change (its status
+        reads nothing, 0.2.1). A read that cannot be made leaves GoCD not read (Read again asks it), and is never
+        raised over the change's own answer. A change asked where nothing was read reads nothing after it."""
+        with self._rt.lock:
+            had = self._rt.reading is not None
+        self._forget()
+        if not had:
+            return
+        try:
+            self._read()
+        except Exception:  # noqa: BLE001 - the change was asked: its answer is said whatever the read after it does
+            pass
 
     # -- its containers (ContainedService) ------------------------------------------------------------------------
     def _admin_password(self) -> str:
@@ -395,22 +429,20 @@ class GocdPlugin(ContainedService):
 
     # -- the hooks -------------------------------------------------------------------------------------------------
     def present(self) -> bool:
-        """Whether a GoCD server is installed here (its Windows service or folder; its systemd unit, folder or init
-        script on Linux) or answers at its address (GOCD_URL)."""
+        """Whether a GoCD server is placed in a container, installed here (its Windows service or folder; its systemd
+        unit, folder or init script on Linux), or answered at its address (GOCD_URL) when it was last read. It asks
+        GoCD nothing (0.2.1)."""
         if self.service_present():
             return True
-        kept = self._kept()
-        if kept is not None:
-            return kept.present
-        if self._find().installed:
-            return True
-        return self._read().present
+        return self._shown().present
 
     def status(self) -> dict:
-        """The page: whether GoCD is installed here and its service's state, its address and version, and once it
-        lets the plugin in, its pipelines with their last runs and its agents, with the changes the page confirms
-        first; how to install it where it is not."""
-        r = self._read()
+        """The page, as GoCD was last read: whether it is installed here and its service's state, its address and
+        version, and once it let the plugin in, its pipelines with their last runs and its agents, with the changes
+        the page confirms first; how to install it where it is not. It asks GoCD nothing (0.2.1: anyone on this
+        machine may ask a status, so it reads nothing with your token): before any read it says so, with GoCD's server
+        as found here."""
+        r = self._shown()
         why = "" if r.let_in else self._why(r)
         more = [x for x in r.problems if x not in why]  # what of the settings was not taken (a token pasted wrong)
         if why and more:
@@ -422,8 +454,7 @@ class GocdPlugin(ContainedService):
         out.update(self._facts(r))
         out["tables"] = self._tables(r)
         out["forms"] = self._forms(r)
-        out["actions"] = [{"hook": "refresh", "args": [], "title": "Read again",
-                           "note": f"asks GoCD again now (what was read is kept {READ_S:g} s)"}]
+        out["actions"] = [{"hook": "refresh", "args": [], "title": "Read again", "note": "asks GoCD now"}]
         if self.app is not None:  # where it can run, asked of the container plugins through its app
             svc = self.service_status()
             out["tables"] += svc.get("tables") or []
@@ -434,9 +465,10 @@ class GocdPlugin(ContainedService):
         return out
 
     def refresh(self) -> dict:
-        """GoCD asked again now: its version, then its pipelines and its agents (what was read is kept READ_S
-        otherwise; while a read is under way, what was read last)."""
-        r = self._read(fresh=True)
+        """GoCD asked now: its version, then its pipelines and its agents (while a read is under way, what was read
+        last). Asked only from its page (PAGE_ONLY_HOOKS), and beside a change the one hook that reads: what the
+        status shows until the next."""
+        r = self._read()
         return {"said": self._summary(r), "ok": True,
                 "lines": [x for x in (r.trouble, r.pipelines_trouble, r.agents_trouble) if x] or [r.install.line()]}
 
@@ -464,11 +496,12 @@ class GocdPlugin(ContainedService):
 
     def api_facts(self) -> dict:
         """What it learned of its APIs while it ran (plugin API 2.2), asking nothing: GoCD's version and address as
-        last read, whether it let the plugin in and how, when; the requests made since it was attached and the last
-        one's answer; what GoCD said of the API versions asked; where GoCD's server was found here. Nothing read yet:
-        {}."""
+        last read (while the settings still name the address, the user and the token it was read with), whether it
+        let the plugin in and how, when; the requests made since it was attached and the last one's answer; what GoCD
+        said of the API versions asked; where GoCD's server was found here. Nothing read yet: {}."""
         with self._rt.lock:
-            r, s = self._rt.reading, Seen(**vars(self._rt.seen))
+            s = Seen(**vars(self._rt.seen))
+        r = self._kept()
         if r is None and not s.requests:
             return {}
         out: dict[str, dict[str, str]] = {}
@@ -477,7 +510,7 @@ class GocdPlugin(ContainedService):
             facts["Server"] = (f"GoCD {version_words(r.version)} at {r.url}" if r.version else
                                f"not read at {r.url or 'no address'}")
             facts["Signed in"] = self._signed_in(r)
-            facts["Read"] = f"{clock(r.when)} (kept {r.keep_s:g} s)"
+            facts["Read"] = f"{clock(r.when)} (Read again reads anew)"
             facts["API versions asked"] = ", ".join(f"{api} v{n}" for api, n in VERSIONS.items())
             for api, header, value in r.notes:
                 facts[f"{api}: {header}"] = value
@@ -509,12 +542,14 @@ class GocdPlugin(ContainedService):
         try:
             return self._server(config).change(change, name, cause)
         finally:
-            self._forget()  # the page reads again: what GoCD shows now
+            self._again()  # what was read before the change is not what GoCD shows now
 
     # -- what the page says ----------------------------------------------------------------------------------------
     @staticmethod
     def _signed_in(r: Reading) -> str:
         user = f" as {r.user}" if r.user else ""
+        if r.kind == "unread":
+            return f"not asked yet ({settings.TOKEN} {'set' if r.token_set else 'not set'})"
         if r.let_in:
             return f"with {settings.TOKEN}{user}" if r.token_set else "not needed: this GoCD asks no one to sign in"
         if r.kind == "refused":
@@ -559,7 +594,9 @@ class GocdPlugin(ContainedService):
             return said
         if r.kind == "settings":
             return f"GoCD is not asked: {self._unasked(r)}"
-        if r.kind == "reading":
+        if r.kind == "unread":
+            return f"GoCD at {r.url}: {UNREAD}"
+        if r.kind == "reading":  # a second Read again's answer: the status never has it
             return f"GoCD at {r.url} is being read: a read begun earlier has not ended"
         if r.kind == "refused":
             if r.version is None:
@@ -590,8 +627,8 @@ class GocdPlugin(ContainedService):
     def _why(self, r: Reading) -> str:
         if r.kind == "settings":
             return f"nothing is asked: {r.trouble}"
-        if r.kind == "reading":
-            return f"{r.trouble} (GoCD answers slowly, or not at all): the page asks again at its next look"
+        if r.kind == "unread":  # nothing asked yet, which is no trouble: what of the settings was not taken is said
+            return "; ".join(r.problems)
         if r.kind == "refused":
             if r.version is None:
                 return (f"what answers at {r.url} refuses even GoCD's version, which GoCD gives anyone: something "
@@ -638,15 +675,14 @@ class GocdPlugin(ContainedService):
             out["pipelines"] = self._counts(r.pipelines)
         if r.agents is not None:
             out["agents"] = self._agent_counts(r.agents)
-        out["readAt"] = ("not yet: a read begun earlier is under way" if r.kind == "reading" else
-                         f"{clock(r.when)} (kept {r.keep_s:g} s; Read again asks now)")
+        out["readAt"] = f"{'not yet' if r.kind == 'unread' else clock(r.when)} (Read again asks GoCD now)"
         return out
 
     # -- the tables and the forms ----------------------------------------------------------------------------------
     def _tables(self, r: Reading) -> list[dict]:
         # how to install GoCD here, where it is not and nothing of its answers at this machine's address; for an
-        # address on another machine (or a read under way) the tables say why they are not read instead
-        if not r.install.installed and not r.answered and r.local and r.kind != "reading":
+        # address on another machine (or before any read) the tables say why they are not read instead
+        if not r.install.installed and not r.answered and r.local and r.kind != "unread":
             return []  # 0.2.0: Install… in a container below; installing it yourself is a line of its note
         return [self._pipelines_table(r), self._agents_table(r)]
 

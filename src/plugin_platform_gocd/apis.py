@@ -48,8 +48,8 @@ GOCD_API = Api(
           "without it. None where GoCD has no security set up: such a GoCD refuses any token (401, \"security has "
           "been disabled on this server\"). GoCD also takes a user's name and password (basic authentication), which "
           "the plugin never asks for. Every POST carries X-GoCD-Confirm: true"),
-    limits=("none published: the server is the user's own; the plugin asks only when its page does, and keeps what it "
-            "read 30 s"),
+    limits=("none published: the server is the user's own; the plugin asks only when Read again does on its page, "
+            "and after a change asked there"),
     costs="nothing: GoCD is free and open source (Apache License 2.0)",
     links=(
         Link("GoCD API reference", _API, "reference"),

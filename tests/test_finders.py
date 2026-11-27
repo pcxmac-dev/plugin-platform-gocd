@@ -116,15 +116,21 @@ def test_present_by_its_service_asks_nothing_of_gocd():
     assert p.present() is True and gocd.asked == []
 
 
-def test_present_when_not_installed_is_whether_gocd_answers_at_its_address():
+def test_present_when_not_installed_is_whether_gocd_answered_when_it_was_last_read():
     gocd = FakeGocd()
-    assert plugin(gocd).present() is True
+    p = plugin(gocd)
+    assert p.present() is False and gocd.asked == []  # 0.2.1: present asks GoCD nothing, and nothing was read yet
+    p.refresh()
+    assert p.present() is True
     assert {r.host for r in gocd.asked} == {"127.0.0.1:8153"} and gocd.asked[0].path == "/go/api/version"
     refused = FakeGocd(token="another")  # it answers, and refuses the token: GoCD is there
-    assert plugin(refused).present() is True and [r.path for r in refused.asked] == ["/go/api/version",
-                                                                                      "/go/api/dashboard"]
+    q = plugin(refused)
+    q.refresh()
+    assert q.present() is True and [r.path for r in refused.asked] == ["/go/api/version", "/go/api/dashboard"]
     offline = FakeGocd(offline=True)
-    assert plugin(offline).present() is False and len(offline.asked) == 1
+    o = plugin(offline)
+    o.refresh()
+    assert o.present() is False and len(offline.asked) == 1
 
 
 def test_a_finder_that_fails_is_said_and_nothing_found():

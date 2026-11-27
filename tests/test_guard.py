@@ -29,7 +29,8 @@ def test_a_plugin_given_no_stand_in_is_refused_whatever_the_endpoint_catches(not
     words a test would pass)."""
     p = GocdPlugin(finder=finder(), transport=None)
     p.login = EnvironmentLogin(env={"GOCD_URL": "http://127.0.0.1:1/go"})
+    assert p.status()["signedIn"].startswith("not asked yet") and nothing_runs == []  # 0.2.1: a status reaches nothing
     with pytest.raises(Reached):
-        p.status()
+        p.refresh()
     assert nothing_runs == ["socket.getaddrinfo"]
     nothing_runs.clear()

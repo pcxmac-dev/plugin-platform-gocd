@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plugin-platform-gocd"
-version = "0.2.0"  # the plugin's own release (CHANGELOG.md); the app shows it on the Plugins view
+version = "0.2.1"  # the plugin's own release (CHANGELOG.md); the app shows it on the Plugins view
 description = "GoCD for Liminal: the GoCD server here or at its address, its version, its pipelines with their last runs and its agents, and a pipeline run, paused or unpaused once the platform's page confirms it."
 readme = "README.md"
 requires-python = ">=3.10"

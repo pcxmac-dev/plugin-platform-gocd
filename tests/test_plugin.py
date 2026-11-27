@@ -5,7 +5,9 @@ its dashboard refused without one; signed in (its pipelines and its agents), a G
 without security that refuses a token, a token refused; a dashboard GoCD still builds, one of thousands of pipelines,
 one too large to read; the changes once confirmed and the headers they go with; a redirect said and not followed, the
 token taken out of where it points; plain http to another machine never asked; what was read kept and read again, a
-read under way holding up no one, a change made during one read again; the token said nowhere."""
+read under way holding up no one, a change made during one read again; the token said nowhere. Since 0.2.1 Read again
+alone reads, beside a change (each asked only from its page: test_who_asks.py), and the status says what was read last,
+asking GoCD nothing."""
 from __future__ import annotations
 
 import json
@@ -18,13 +20,21 @@ import pytest
 
 import plugin_platform_gocd
 from liminal_libs.apps import EnvironmentLogin
-from plugin_platform_gocd import READ_S, SOON_S, GocdPlugin, local, settings, triggered
+from plugin_platform_gocd import UNREAD, GocdPlugin, local, settings, triggered
 from plugin_platform_gocd.server import GocdError, Server
 from stand_ins import TOKEN, URL, Clock, FakeGocd, Held, Request, finder, plugin, raising
 
 V1, V4, V7 = (f"application/vnd.go.cd.v{n}+json" for n in (1, 4, 7))
 NOT_LISTENING = "GET /go/api/version: nothing listens at 127.0.0.1:8153"
 BUILDING = {"message": "Dashboard is being processed, this may take a few seconds. Please check back later."}
+READ_AGAIN = {"hook": "refresh", "args": [], "title": "Read again", "note": "asks GoCD now"}
+NOT_READ = f"GoCD at {URL}: {UNREAD}"  # the summary before any read
+
+
+def shown(p) -> dict:
+    """The status as its page shows it once Read again was asked there: the one way GoCD is read (0.2.1)."""
+    p.refresh()
+    return p.status()
 
 
 def said(*answers) -> str:
@@ -52,7 +62,7 @@ def aside(ask):
 # -- offline, stopped, and how to install it ------------------------------------------------------------------------
 def test_offline_and_not_installed_the_page_says_how_to_install_it():
     gocd = FakeGocd(offline=True)
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert st["present"] is False and st["valid"] is True
     assert st["summary"] == f"GoCD is not installed here, and nothing answers at {URL}"
     assert st["note"] == (f"GoCD is not installed here, and nothing answers at {URL}: {NOT_LISTENING}; Install… it "
@@ -68,7 +78,7 @@ def test_offline_and_not_installed_the_page_says_how_to_install_it():
 
 def test_installed_and_stopped_the_page_says_to_start_it_and_starts_nothing():
     gocd = FakeGocd(offline=True)
-    st = plugin(gocd, found=finder(files={r"C:\Program Files\Go Server"}, service=lambda n: "stopped")).status()
+    st = shown(plugin(gocd, found=finder(files={r"C:\Program Files\Go Server"}, service=lambda n: "stopped")))
     assert st["present"] is True and st["valid"] is True
     assert st["summary"] == f"GoCD is installed here (its service Go Server is stopped), and nothing answers at {URL}"
     assert st["note"] == (f'the Windows service Go Server is stopped, and nothing answers at {URL}: start it (from '
@@ -82,10 +92,10 @@ def test_installed_and_stopped_the_page_says_to_start_it_and_starts_nothing():
 def test_installed_on_linux_and_starting_the_page_says_it_takes_a_while():
     files = {"/usr/lib/systemd/system/go-server.service", "/run/systemd/system"}
     procs = {"/sys/fs/cgroup/system.slice/go-server.service/cgroup.procs": "812\n"}
-    st = plugin(FakeGocd(offline=True), found=finder("linux", files, reads=procs)).status()
+    st = shown(plugin(FakeGocd(offline=True), found=finder("linux", files, reads=procs)))
     assert st["note"] == (f"systemd's go-server.service is running, yet nothing answers at {URL}: {NOT_LISTENING}; "
                          "GoCD takes a minute or two to start, or GOCD_URL is not its address")
-    stopped = plugin(FakeGocd(offline=True), found=finder("linux", files)).status()
+    stopped = shown(plugin(FakeGocd(offline=True), found=finder("linux", files)))
     assert "start it (sudo systemctl start go-server)" in stopped["note"]
 
 
@@ -95,7 +105,7 @@ def test_installed_on_linux_and_starting_the_page_says_it_takes_a_while():
     (socket.gaierror(11001, "getaddrinfo failed"), "gocd.internal.example:443 is no name this machine finds"),
     (TimeoutError("timed out"), "no answer from gocd.internal.example:443 within 5 s")])
 def test_why_nothing_answers_at_another_machine_is_said_and_no_install_here_offered(error, words):
-    st = plugin(raising(error), env={"GOCD_URL": "https://gocd.internal.example", "GOCD_TOKEN": TOKEN}).status()
+    st = shown(plugin(raising(error), env={"GOCD_URL": "https://gocd.internal.example", "GOCD_TOKEN": TOKEN}))
     at = "https://gocd.internal.example/go"
     assert st["present"] is False and st["valid"] is True and st["summary"] == f"nothing answers at {at}"
     assert st["note"] == (f"nothing answers at {at}: GET /go/api/version: {words}; is GoCD running there, and is "
@@ -107,7 +117,7 @@ def test_why_nothing_answers_at_another_machine_is_said_and_no_install_here_offe
 # -- its version, its sign-in, and what it reads once let in ---------------------------------------------------------
 def test_a_secured_gocd_gives_its_version_to_anyone_and_without_a_token_asks_who_you_are():
     gocd = FakeGocd()
-    st = plugin(gocd, env={}).status()
+    st = shown(plugin(gocd, env={}))
     assert st["present"] is True and st["valid"] is True and "problem" not in st
     assert st["summary"] == f"GoCD 25.3.0 answers at {URL} and asks who you are: set GOCD_TOKEN"
     assert st["note"] == (f"GoCD answers at {URL} and asks who you are: set GOCD_TOKEN to a personal access token made "
@@ -123,7 +133,7 @@ def test_a_secured_gocd_gives_its_version_to_anyone_and_without_a_token_asks_who
 
 def test_signed_in_it_reads_the_version_the_pipelines_and_the_agents_once_each():
     gocd = FakeGocd()
-    st = plugin(gocd, env={"GOCD_TOKEN": TOKEN, "GOCD_USER": "ciara"}).status()
+    st = shown(plugin(gocd, env={"GOCD_TOKEN": TOKEN, "GOCD_USER": "ciara"}))
     assert [(r.method, r.path, r.header("accept"), r.header("authorization")) for r in gocd.asked] == [
         ("GET", "/go/api/version", V1, ""), ("GET", "/go/api/dashboard", V4, f"Bearer {TOKEN}"),
         ("GET", "/go/api/agents", V7, f"Bearer {TOKEN}")]  # the token with the asks that need a user alone
@@ -138,7 +148,7 @@ def test_signed_in_it_reads_the_version_the_pipelines_and_the_agents_once_each()
 
 
 def test_the_pipelines_table_says_each_one_s_last_run_and_state():
-    pipelines = table(plugin().status(), "Pipelines")
+    pipelines = table(shown(plugin()), "Pipelines")
     assert [c["title"] for c in pipelines["columns"]] == ["Pipeline", "Last run", "Stages", "State", "Run", "Pause"]
     assert pipelines["note"] == f"at {URL} · the pipelines of the user's Default dashboard view (one hidden from it " \
                                 "in GoCD is not listed)"
@@ -173,7 +183,7 @@ def test_who_started_a_run_is_said_once():
 
 
 def test_the_agents_table_says_each_one_s_system_state_and_work():
-    agents = table(plugin().status(), "Agents")
+    agents = table(shown(plugin()), "Agents")
     assert [c["title"] for c in agents["columns"]] == ["Agent", "System", "State", "Work", "Free space"]
     rows = {text(r[0]): r for r in agents["rows"]}
     assert list(rows) == ["build-01", "build-02", "new-agent"]
@@ -187,7 +197,7 @@ def test_the_agents_table_says_each_one_s_system_state_and_work():
 
 
 def test_the_forms_offer_only_what_each_pipeline_allows():
-    st = plugin().status()
+    st = shown(plugin())
     forms = {f["id"]: f for f in st["forms"]}
     assert list(forms) == ["schedule", "pause", "unpause"]
     assert all(f["hook"] == f["id"] and f["confirm"]["yes"] for f in forms.values())
@@ -201,14 +211,14 @@ def test_the_forms_offer_only_what_each_pipeline_allows():
 
 def test_a_gocd_that_asks_no_one_to_sign_in_is_read_without_a_token():
     gocd = FakeGocd(secured=False)
-    st = plugin(gocd, env={}).status()
+    st = shown(plugin(gocd, env={}))
     assert st["valid"] is True and st["signedIn"] == "not needed: this GoCD asks no one to sign in"
     assert len(gocd.asked) == 3 and all(r.header("authorization") == "" for r in gocd.asked)
 
 
 def test_a_gocd_without_security_refuses_a_token_and_the_page_says_to_remove_it():
     gocd = FakeGocd(secured=False)
-    st = plugin(gocd).status()  # GOCD_TOKEN set (kept from a GoCD that had security, say)
+    st = shown(plugin(gocd))  # GOCD_TOKEN set (kept from a GoCD that had security, say)
     assert st["present"] is True and st["valid"] is True
     assert st["summary"] == f"GoCD 25.3.0 at {URL} has no security, and refuses the token: remove GOCD_TOKEN"
     assert st["note"] == (f"GoCD at {URL} has no security set up, so it takes no token and refuses GOCD_TOKEN (GET "
@@ -223,7 +233,7 @@ def test_a_gocd_without_security_refuses_a_token_and_the_page_says_to_remove_it(
 
 
 def test_a_refused_token_is_said_and_a_new_one_asked_for():
-    st = plugin(FakeGocd(token="another")).status()
+    st = shown(plugin(FakeGocd(token="another")))
     assert st["valid"] is True and st["summary"] == f"GoCD 25.3.0 at {URL} refused the token"
     assert st["note"] == ("GoCD refused the token: GET /go/api/dashboard: HTTP 401: Invalid Personal Access Token. Make "
                          "a new personal access token in GoCD and set GOCD_TOKEN to it, or, if this GoCD has no "
@@ -234,7 +244,7 @@ def test_a_refused_token_is_said_and_a_new_one_asked_for():
 def test_what_refuses_even_gocd_s_version_is_said_to_stand_before_gocd():
     gocd = FakeGocd()
     gocd.answers[("GET", "/go/api/version")] = (401, {}, {"message": "Authentication required"})  # a proxy's, say
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert st["present"] is True and st["valid"] is True
     assert st["summary"] == f"what answers at {URL} asks who you are before GoCD can"
     assert st["note"] == (f"what answers at {URL} refuses even GoCD's version, which GoCD gives anyone: something "
@@ -248,30 +258,29 @@ def test_an_api_this_gocd_lacks_at_the_version_asked_is_said_and_the_rest_drawn(
     gocd = FakeGocd()
     gocd.answers[("GET", "/go/api/dashboard")] = (404, {}, {"message": "The url you are trying to reach appears to be "
                                                                        "incorrect."})
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert st["valid"] is True and "may not have the v4 Dashboard API the plugin asks for" in st["problem"]
     assert table(st, "Pipelines")["empty"].startswith("Not read: GET /go/api/dashboard: HTTP 404: The url you are")
     assert len(table(st, "Agents")["rows"]) == 3 and st["forms"] == []
 
 
-def test_a_dashboard_gocd_still_builds_is_said_in_its_words_and_asked_again_at_the_next_look():
+def test_a_dashboard_gocd_still_builds_is_said_in_its_words_and_read_again_asks_it_once_more():
     gocd, clock = FakeGocd(), Clock()
     gocd.answers[("GET", "/go/api/dashboard")] = (202, {}, BUILDING)  # GoCD's answer while it builds it, after a start
     p = plugin(gocd, clock=clock)
-    st = p.status()
+    st = shown(p)
     assert st["valid"] is True
     assert st["summary"] == f"GoCD 25.3.0 at {URL} · its dashboard still being built · 3 agents (1 building, 1 free)"
     words = ("GET /go/api/dashboard: HTTP 202: Dashboard is being processed, this may take a few seconds. Please check "
-             "back later. (GoCD is still building its dashboard, as it does once after it starts: asked again at the "
-             "next look)")
+             "back later. (GoCD is still building its dashboard, as it does once after it starts: Read again asks it "
+             "once more)")
     assert table(st, "Pipelines")["empty"] == f"Not read: {words}" and st["problem"] == words
     assert len(table(st, "Agents")["rows"]) == 3 and st["forms"] == []
     asked = len(gocd.asked)
-    p.status()
-    assert len(gocd.asked) == asked  # kept SOON_S, as a page's look and the next ask at once share it
-    clock.now += SOON_S + 1  # well within READ_S: asked again
     del gocd.answers[("GET", "/go/api/dashboard")]
-    st = p.status()
+    clock.now += 3600  # 0.2.1: no look asks again on its own, however long after (it did after 5 s)
+    assert p.status() == st and len(gocd.asked) == asked
+    st = shown(p)
     assert len(gocd.asked) == asked + 3 and len(table(st, "Pipelines")["rows"]) == 4
 
 
@@ -286,7 +295,7 @@ def dashboard_of(gocd: FakeGocd, count: int) -> None:
 def test_a_table_shows_its_first_200_rows_and_says_how_many_there_are():
     gocd = FakeGocd()
     dashboard_of(gocd, 201)
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     pipelines = table(st, "Pipelines")
     assert len(pipelines["rows"]) == 200 and pipelines["note"].endswith(" · the first 200 of 201")
     assert text(pipelines["rows"][-1][0]) == "pipeline-00199" and st["pipelines"].startswith("201 pipelines")
@@ -298,7 +307,7 @@ def test_a_dashboard_of_thousands_of_pipelines_is_read():
     count = (5 << 20) // one + 1
     dashboard_of(gocd, count)
     assert len(json.dumps(gocd.data["/go/api/dashboard"])) > 5 << 20  # past the library's 4 MB for one answer
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert st["valid"] is True and "problem" not in st
     assert table(st, "Pipelines")["note"].endswith(f" · the first 200 of {count:,}")
 
@@ -306,7 +315,7 @@ def test_a_dashboard_of_thousands_of_pipelines_is_read():
 def test_a_dashboard_larger_than_the_plugin_reads_is_said_plainly():
     gocd = FakeGocd()
     gocd.answers[("GET", "/go/api/dashboard")] = (200, {"Content-Length": str(17 << 20)}, b"{}")
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert table(st, "Pipelines")["empty"] == ("Not read: GET /go/api/dashboard: its answer is 17.0 MB, and 16.0 MB is "
                                                "the most read of one: not read (this GoCD's dashboard is larger than "
                                                "the 16.0 MB the plugin reads of it: GoCD's own page shows it)")
@@ -315,13 +324,13 @@ def test_a_dashboard_larger_than_the_plugin_reads_is_said_plainly():
 def test_what_answers_is_no_gocd_s():
     gocd = FakeGocd()
     gocd.answers[("GET", "/go/api/version")] = (200, {"Content-Type": "application/json"}, {"name": "something else"})
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert st["valid"] is True and st["present"] is False
     assert st["note"] == "GoCD is not read: what answered at /api/version says no version: it is no GoCD's answer"
     assert [r.header("authorization") for r in gocd.asked] == [""]  # what is no GoCD is sent no token
     gocd = FakeGocd()
     gocd.answers[("GET", "/go/api/version")] = (404, {}, {"message": "Not Found"})
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert "(no GoCD answers at this address: is GOCD_URL GoCD's own, with its /go?)" in st["note"]
 
 
@@ -330,7 +339,7 @@ def test_what_gocd_says_of_an_api_version_it_retires_is_kept_in_its_facts():
     gocd.answers[("GET", "/go/api/agents")] = (200, {"X-GoCD-API-Deprecated-In": "v26.1.0",
                                                      "X-GoCD-API-Removal-In": "v26.4.0"}, gocd.data["/go/api/agents"])
     p = plugin(gocd)
-    p.status()
+    p.refresh()
     facts = p.api_facts()["GoCD API"]
     assert facts["agents: x-gocd-api-deprecated-in"] == "v26.1.0"
     assert facts["agents: x-gocd-api-removal-in"] == "v26.4.0"
@@ -341,10 +350,10 @@ def posts(gocd: FakeGocd) -> list[Request]:
     return [r for r in gocd.asked if r.method == "POST"]
 
 
-def test_a_run_is_scheduled_once_with_its_headers_and_the_page_reads_again():
+def test_a_run_is_scheduled_once_with_its_headers_and_gocd_is_read_anew():
     gocd = FakeGocd()
     p = plugin(gocd)
-    p.status()
+    p.refresh()
     answer = p.schedule("liminal-libs")
     assert answer["said"] == "Request to schedule pipeline liminal-libs accepted" and answer["ok"] is True
     [post] = posts(gocd)
@@ -352,9 +361,30 @@ def test_a_run_is_scheduled_once_with_its_headers_and_the_page_reads_again():
     assert (post.header("accept"), post.header("x-gocd-confirm"), post.header("authorization")) == (
         V1, "true", f"Bearer {TOKEN}")
     assert post.header("content-type") == "" and gocd.scheduled == ["liminal-libs"]
-    before = len(gocd.asked)
-    p.status()  # what was read was forgotten: GoCD asked again
-    assert len(gocd.asked) == before + 3
+    # 0.2.1: what was read before the change is not what GoCD shows now, and the page's status reads nothing: the
+    # change read GoCD anew itself
+    assert [r.method for r in gocd.asked[3:]] == ["POST", "GET", "GET", "GET"]
+    assert p.status()["signedIn"] == "with GOCD_TOKEN" and len(gocd.asked) == 7
+
+
+def test_a_change_reads_anew_only_what_was_read_before_it():
+    """The page that showed GoCD asked the change, so the change reads GoCD anew for it, made or refused. A change
+    asked where nothing was read reads nothing after it; and a read that fails after a change leaves GoCD not read,
+    never shown as it was before the change, the change's own answer said all the same."""
+    gocd = FakeGocd()
+    p = plugin(gocd)
+    assert p.pause("liminal-libs")["ok"] is True
+    assert [r.method for r in gocd.asked] == ["POST"]  # nothing read before it: nothing read after it
+    assert p.status()["summary"] == NOT_READ and len(gocd.asked) == 1
+    p.refresh()
+    with pytest.raises(GocdError, match="HTTP 409"):  # refused by GoCD (already paused): read anew all the same
+        p.pause("liminal-libs")
+    assert [r.method for r in gocd.asked[4:]] == ["POST", "GET", "GET", "GET"]
+    libs = next(r for r in table(p.status(), "Pipelines")["rows"] if text(r[0]) == "liminal-libs")
+    assert text(libs[3]) == "Paused" and len(gocd.asked) == 8
+    p._ask = lambda config, install: 1 / 0  # the read after the change fails of its own
+    assert p.unpause("liminal-libs")["said"] == "Pipeline 'liminal-libs' unpaused successfully."
+    assert p.status()["summary"] == NOT_READ and gocd.asked[-1].method == "POST"
 
 
 def test_a_pause_says_its_cause_and_an_unpause_confirms_itself():
@@ -419,7 +449,7 @@ def test_a_redirect_is_said_and_never_followed():
     gocd = FakeGocd()
     gocd.answers[("GET", "/go/api/version")] = (302, {"Location": f"https://sso.example.com/login?next=/go&t={TOKEN}"},
                                                 b"")
-    st = plugin(gocd).status()
+    st = shown(plugin(gocd))
     assert st["valid"] is True and st["present"] is False
     assert st["summary"] == f"GoCD at {URL} sends its asks elsewhere: not followed"
     assert st["note"] == ("GoCD is not read: GET /go/api/version: HTTP 302, sending it on to "
@@ -438,18 +468,18 @@ def test_a_redirect_carrying_the_token_is_said_without_any_of_it():
     gocd.answers[("POST", "/go/api/pipelines/liminal-libs/schedule")] = (307, {"Location": f"https://sso.example.com/"
                                                                                            f"{pad}{TOKEN}/x"}, b"")
     p = plugin(gocd)
-    st = p.status()
+    st = shown(p)
     assert st["valid"] is True and st["summary"] == f"GoCD at {URL} sends its asks elsewhere: not followed"
     assert "•••" in table(st, "Pipelines")["empty"] and "•••" in table(st, "Agents")["empty"]
     with pytest.raises(GocdError) as e:
         p.schedule("liminal-libs")
-    shown = said(st, p.refresh(), p.api_facts(), str(e.value))
-    assert TOKEN[:12] not in shown and TOKEN.upper()[:12] not in shown
+    words = said(st, p.refresh(), p.api_facts(), str(e.value))
+    assert TOKEN[:12] not in words and TOKEN.upper()[:12] not in words
 
 
 def test_plain_http_to_another_machine_is_never_asked():
     gocd = FakeGocd()
-    st = plugin(gocd, env={"GOCD_URL": "ci.example.com", "GOCD_TOKEN": TOKEN}).status()
+    st = shown(plugin(gocd, env={"GOCD_URL": "ci.example.com", "GOCD_TOKEN": TOKEN}))
     assert gocd.asked == [] and st["valid"] is True
     assert st["summary"] == "GoCD is not asked: GOCD_URL is no address to ask"
     assert st["note"].startswith("nothing is asked: GOCD_URL is http://ci.example.com:8153/go: plain http to another")
@@ -476,33 +506,58 @@ def test_gocd_url_that_is_no_address_to_ask_is_refused_in_words(typed, words):
 
 def test_https_to_another_machine_is_asked_there_alone():
     gocd = FakeGocd()
-    st = plugin(gocd, env={"GOCD_URL": "https://ci.example.com", "GOCD_TOKEN": TOKEN}).status()
+    st = shown(plugin(gocd, env={"GOCD_URL": "https://ci.example.com", "GOCD_TOKEN": TOKEN}))
     assert st["valid"] is True and {r.host for r in gocd.asked} == {"ci.example.com"}
     assert [r.url for r in gocd.asked][0] == "https://ci.example.com/go/api/version"
 
 
 # -- what is kept -----------------------------------------------------------------------------------------------------
-def test_what_was_read_is_kept_then_read_again():
+def test_the_status_reads_nothing_and_read_again_reads():
+    """F1 (0.2.1): the status read GoCD once its 30 s were over, for whoever asked it, and so did present where GoCD
+    is not installed. Now they send nothing, before a read and after it, however long ago that was; Read again reads,
+    and what was read with other settings is not shown as these settings' own."""
     gocd, clock = FakeGocd(), Clock()
     p = plugin(gocd, clock=clock)
-    p.status()
-    p.status()
-    p.present()
-    assert len(gocd.asked) == 3  # one GET of each, kept READ_S
-    clock.now += READ_S + 1
-    p.status()
-    assert len(gocd.asked) == 6
-    assert p.refresh()["said"].startswith("GoCD 25.3.0 at ") and len(gocd.asked) == 9  # Read again asks now
-    p.login = EnvironmentLogin(env={"GOCD_TOKEN": "another-token-of-the-users"})  # a setting changed: asked at once
-    assert p.status()["valid"] is True and len(gocd.asked) == 11  # its version, then the dashboard refusing it
+    st = p.status()
+    assert gocd.asked == [] and st["valid"] is True and st["summary"] == NOT_READ and st["present"] is False
+    assert "note" not in st and "problem" not in st and "version" not in st and "pipelines" not in st
+    assert (st["installed"], st["url"], st["signedIn"]) == ("no", URL, "not asked yet (GOCD_TOKEN set)")
+    assert st["readAt"] == "not yet (Read again asks GoCD now)" and st["forms"] == []
+    assert [(t["title"], t["rows"], t["empty"]) for t in st["tables"]] == [
+        ("Pipelines", [], "Not read: Read again asks GoCD"), ("Agents", [], "Not read: Read again asks GoCD")]
+    assert st["actions"] == [READ_AGAIN] and p.present() is False and gocd.asked == []
+    assert p.refresh()["said"].startswith("GoCD 25.3.0 at ") and len(gocd.asked) == 3  # one GET of each
+    for later in (1.0, 31.0, 86400.0):  # what was read is kept: no status reads again, a minute or a day after
+        clock.now = 1000.0 + later
+        st = p.status()
+        assert len(gocd.asked) == 3 and st["signedIn"] == "with GOCD_TOKEN" and len(table(st, "Pipelines")["rows"]) == 4
+        assert p.present() is True and len(gocd.asked) == 3
+    assert st["readAt"].endswith(" (Read again asks GoCD now)") and not st["readAt"].startswith("not yet")
+    assert p.refresh()["said"].startswith("GoCD 25.3.0 at ") and len(gocd.asked) == 6  # Read again asks now
+    p.login = EnvironmentLogin(env={"GOCD_TOKEN": "another-token-of-the-users"})  # a setting changed
+    st = p.status()
+    assert st["summary"] == NOT_READ and "pipelines" not in st and st["forms"] == [] and len(gocd.asked) == 6
+    assert "Signed in" not in p.api_facts()["GoCD API"] and "GoCD's server on this machine" not in p.api_facts()
+    assert p.present() is False and len(gocd.asked) == 6  # nor is it there by what another token's read found
+    assert p.refresh()["ok"] is True and len(gocd.asked) == 8  # its version, then the dashboard refusing it
+    p.login = EnvironmentLogin(env={"GOCD_TOKEN": TOKEN})  # the first settings again: their reading was replaced
+    assert p.status()["summary"] == NOT_READ and len(gocd.asked) == 8
 
 
-def test_a_change_made_while_a_read_is_under_way_is_read_again_at_the_next_look():
+def test_what_of_the_settings_was_not_taken_is_said_before_any_read():
+    gocd = FakeGocd()
+    st = plugin(gocd, env={"GOCD_TOKEN": "gocd-pat-1234\ngocd-pat-5678"}).status()
+    assert gocd.asked == [] and st["summary"] == NOT_READ and st["signedIn"] == "not asked yet (GOCD_TOKEN not set)"
+    assert st["note"] == "GOCD_TOKEN holds a space or a line break: enter it again, alone (nothing is sent with it)"
+
+
+def test_a_read_under_way_while_a_change_is_made_is_kept_by_no_one():
     """A read holds the dashboard as it was before a pause (by order: the stand-in holds its answer until the pause is
-    answered); what it read is not kept, so the page's next look asks GoCD again and shows the pipeline paused."""
+    answered); what it read is not kept, so the page never shows the pipeline as it was before the pause: it says not
+    read yet, and Read again shows it paused."""
     gocd = Held()
     p = plugin(gocd)
-    reader = threading.Thread(target=p.status, daemon=True)
+    reader = threading.Thread(target=p.refresh, daemon=True)
     reader.start()
     try:
         assert gocd.reached.wait(10)  # the read holds the dashboard from before the pause
@@ -511,41 +566,48 @@ def test_a_change_made_while_a_read_is_under_way_is_read_again_at_the_next_look(
         gocd.released.set()
     reader.join(10)
     before = len(gocd.asked)
-    st = p.status()
-    assert len(gocd.asked) == before + 3  # asked again: the read under way kept nothing
+    assert p.status()["summary"] == NOT_READ and len(gocd.asked) == before  # the read under way kept nothing
+    st = shown(p)
+    assert len(gocd.asked) == before + 3
     libs = next(r for r in table(st, "Pipelines")["rows"] if text(r[0]) == "liminal-libs")
     assert libs[3] == {"text": "Paused", "sub": "by admin: a release"}
 
 
 def test_a_read_under_way_holds_up_no_other_asker(monkeypatch):
-    """A read GoCD is slow to answer (held, by order) holds the read's lock: another asker waits AWAIT_S at most, then
-    is answered with what was read last, else told GoCD is being read, asking GoCD nothing."""
+    """A read GoCD is slow to answer (held, by order) holds the read's lock. The status waits for no read (0.2.1: it
+    reads nothing) and says what was read last, or not read yet; a second Read again waits AWAIT_S at most, then is
+    answered with what was read last, else told GoCD is being read, asking GoCD nothing."""
     monkeypatch.setattr(plugin_platform_gocd, "AWAIT_S", 0.05)
-    gocd, clock = Held(holding=False), Clock()
-    p = plugin(gocd, clock=clock)
-    first = p.status()
-    clock.now += READ_S + 1  # what was read is old: the next look reads again, and that read is held
+    gocd = Held(holding=False)
+    p = plugin(gocd)
+    first = shown(p)
     gocd.holding = True
-    reader = threading.Thread(target=p.status, daemon=True)
+    reader = threading.Thread(target=p.refresh, daemon=True)  # a Read again GoCD is slow to answer
     reader.start()
     try:
         assert gocd.reached.wait(10)
         asked = len(gocd.asked)
-        assert aside(p.status) == first  # answered at once with what was read last, not after the read under way
+        assert aside(p.status) == first  # at once, what was read last
+        again = aside(p.refresh)
+        assert again is not None and again["said"] == first["summary"]  # after AWAIT_S, what was read last
         assert len(gocd.asked) == asked
     finally:
         gocd.released.set()
         reader.join(10)
-    fresh = Held()  # nothing read yet: it says GoCD is being read
+    fresh = Held()  # nothing read yet
     q = plugin(fresh)
-    reader = threading.Thread(target=q.status, daemon=True)
+    reader = threading.Thread(target=q.refresh, daemon=True)
     reader.start()
     try:
         assert fresh.reached.wait(10)
+        asked = len(fresh.asked)
         st = aside(q.status)
-        assert st is not None and st["summary"] == f"GoCD at {URL} is being read: a read begun earlier has not ended"
-        assert st["present"] is True and st["valid"] is True
+        assert st is not None and st["summary"] == NOT_READ and st["valid"] is True
         assert [t["title"] for t in st["tables"]] == ["Pipelines", "Agents"]
+        again = aside(q.refresh)  # a second Read again: told GoCD is being read
+        assert again is not None
+        assert again["said"] == f"GoCD at {URL} is being read: a read begun earlier has not ended"
+        assert aside(q.status)["summary"] == NOT_READ and len(fresh.asked) == asked  # and nothing of the wait is kept
     finally:
         fresh.released.set()
         reader.join(10)
@@ -554,22 +616,23 @@ def test_a_read_under_way_holds_up_no_other_asker(monkeypatch):
 def test_a_copy_the_registry_hands_out_keeps_the_same_reading():
     gocd = FakeGocd()
     p = plugin(gocd)
-    p.status()
+    p.refresh()
     copy = p.with_(origin="the plugin directory's checkout")
     assert copy._rt is p._rt
-    copy.status()
+    assert copy.status()["signedIn"] == "with GOCD_TOKEN"
     assert len(gocd.asked) == 3
 
 
 def test_detached_it_forgets_what_it_read():
     gocd = FakeGocd()
     p = plugin(gocd)
-    p.status()
+    p.refresh()
     assert p.api_facts()
     p.detach()
     assert p.api_facts() == {} and p.login is None
     p.login = EnvironmentLogin(env={"GOCD_TOKEN": TOKEN})
-    p.status()
+    assert p.status()["summary"] == NOT_READ and len(gocd.asked) == 3
+    p.refresh()
     assert len(gocd.asked) == 6
 
 
@@ -585,7 +648,7 @@ def test_its_settings_are_asked_of_its_login_alone():
 
     p = plugin()
     p.login = Recording()
-    p.status()
+    shown(p)
     assert set(p.login.asked) == {("GOCD_URL", "GOCD_USER", "GOCD_TOKEN"), ("GOCD_SERVICES",)}  # 0.2.0: its placement
     assert [k.name for k in GocdPlugin.keys] == ["GOCD_URL", "GOCD_USER", "GOCD_TOKEN"]
     assert [k.secret for k in GocdPlugin.keys] == [False, False, True]
@@ -599,13 +662,13 @@ def test_a_login_that_cannot_be_asked_asks_nothing_of_gocd():
     gocd = FakeGocd()
     p = plugin(gocd)
     p.login = Broken()
-    st = p.status()
-    assert gocd.asked == [] and st["note"] == "nothing is asked: the settings could not be read from the login: " \
-                                             "RuntimeError"
-    # the login is what could not be read, not GOCD_URL
-    assert st["summary"] == "GoCD is not asked: its settings could not be read from the login"
-    assert st["url"] == "none asked: its settings could not be read from the login"
-    assert st["tables"] == []
+    for st in (p.status(), shown(p)):  # said without a read, and a Read again asks nothing either
+        assert gocd.asked == [] and st["note"] == "nothing is asked: the settings could not be read from the login: " \
+                                                 "RuntimeError"
+        # the login is what could not be read, not GOCD_URL
+        assert st["summary"] == "GoCD is not asked: its settings could not be read from the login"
+        assert st["url"] == "none asked: its settings could not be read from the login"
+        assert st["tables"] == []
 
 
 # -- the token, said nowhere ------------------------------------------------------------------------------------------
@@ -613,12 +676,12 @@ def test_the_token_is_never_in_any_answer_table_or_error():
     gocd = FakeGocd(token="another")  # it refuses the plugin's token, and says it back
     gocd.answers[("GET", "/go/api/dashboard")] = (401, {}, {"message": f"the token {TOKEN} is not valid"})
     p = plugin(gocd)
-    st = p.status()
+    st = shown(p)
     assert "•••" in st["note"] and TOKEN not in said(st, p.api_facts(), p.refresh(), repr(p), repr(p._config()))
     echoed = FakeGocd()  # an ask sent without the token (its version), answered with it all the same
     echoed.answers[("GET", "/go/api/version")] = (401, {}, {"message": f"no {TOKEN.upper()} here"})
     q = plugin(echoed)
-    st = q.status()
+    st = shown(q)
     assert "•••" in st["note"] and TOKEN.upper() not in said(st, q.api_facts(), q.refresh())
     refusal = {"message": f"Bearer {TOKEN} may not"}
     gocd.answers[("POST", "/go/api/pipelines/liminal-libs/schedule")] = (403, {}, refusal)
@@ -627,7 +690,7 @@ def test_the_token_is_never_in_any_answer_table_or_error():
     assert TOKEN not in str(e.value) and TOKEN not in said(p.api_facts())
     signed = FakeGocd()
     p = plugin(signed)
-    st = p.status()
+    st = shown(p)
     p.schedule("liminal-libs")
     assert st["valid"] is True and TOKEN not in said(st, p.api_facts(), p.status(), p.refresh())
     assert all(TOKEN not in json.dumps(f) for f in st["forms"])
@@ -635,7 +698,7 @@ def test_the_token_is_never_in_any_answer_table_or_error():
 
 def test_a_token_pasted_with_a_line_break_is_never_sent():
     gocd = FakeGocd()
-    st = plugin(gocd, env={"GOCD_TOKEN": "gocd-pat-1234\ngocd-pat-5678"}).status()
+    st = shown(plugin(gocd, env={"GOCD_TOKEN": "gocd-pat-1234\ngocd-pat-5678"}))
     assert all(r.header("authorization") == "" for r in gocd.asked)
     assert "gocd-pat-1234" not in said(st) and st["signedIn"] == "no: GOCD_TOKEN is not set"
     assert st["note"].endswith("(GOCD_TOKEN holds a space or a line break: enter it again, alone (nothing is sent "

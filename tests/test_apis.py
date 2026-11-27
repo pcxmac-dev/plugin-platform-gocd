@@ -39,7 +39,7 @@ def flows() -> FakeGocd:
     again. Every request, as sent."""
     gocd = FakeGocd()
     p = plugin(gocd)
-    p.status()
+    p.refresh()  # 0.2.1: Read again alone reads
     p.schedule("liminal-libs")
     p.pause("liminal-platform", "a release under way")
     p.unpause("website")
@@ -110,7 +110,7 @@ def test_its_facts_say_what_it_learned_and_ask_nothing():
     assert GocdPlugin().api_facts() == {}  # nothing read yet, nothing asked
     gocd = FakeGocd()
     p = plugin(gocd)
-    p.status()
+    p.refresh()
     before = len(gocd.asked)
     facts = A.facts_of(p)
     assert len(gocd.asked) == before  # asked nothing to answer
