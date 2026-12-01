@@ -75,9 +75,19 @@ What follows from it:
   the change.
 - A reading is dropped once the settings name another address, user or token (the login is asked, never GoCD), and
   forgotten after each step of its container.
-- What was read last is still part of the status, which anyone here may ask (the platform draws the plugin's page from
-  it): GoCD's version, your user name and the two tables as they were last read, as the cloud plugins' statuses carry
-  what their page read.
+- What was read is its page's alone (the user, 2026-11-27: "Their read tables are shown only to the signed-in page").
+  Once something of GoCD's answered, the status carries its version, how you are signed in, the pipelines and agents,
+  the changes' forms and GoCD's own words only when it is asked as the page: liminal-platform 0.42.2 asks so for a
+  person its login shows signed in. Anyone else (another plugin, a program on this machine, a browser no one is signed
+  in at) is given the plain view: its address, GoCD's server as found here, when it read, `present`, `valid` and `why`
+  as the page's, its containers' own tables and forms, and nothing GoCD answered (the two tables without rows, a
+  problem said without GoCD's words); its API facts the same (its requests and the last answer's status and time, no
+  version). Before a read, and where nothing of GoCD's answered, the two are one.
+- Its page reads GoCD as you open it (the user, 2026-11-27: "read when you open their page, signed in (the page asks
+  once)"): the status names Read again as its `onOpen`, which liminal-platform 0.42.2 asks once each time a person
+  signed in opens the page or loads it again.
+- On a platform before 0.42.2 every status is asked as no one: its page shows the plain view, and nothing is read as
+  it opens; Read again reads, and what it found shows once the platform is 0.42.2.
 
 ## Its settings
 

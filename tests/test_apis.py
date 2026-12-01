@@ -12,6 +12,7 @@ import re
 
 import pytest
 
+from liminal_libs.apps import asking
 from liminal_libs.sources import apis as A
 from liminal_libs.sources.conformance import problems
 from plugin_platform_gocd import MACHINE, GocdPlugin, finders
@@ -112,7 +113,8 @@ def test_its_facts_say_what_it_learned_and_ask_nothing():
     p = plugin(gocd)
     p.refresh()
     before = len(gocd.asked)
-    facts = A.facts_of(p)
+    with asking.asking(asking.PAGE):  # 0.2.1: its version and how you are signed in are its page's alone
+        facts = A.facts_of(p)
     assert len(gocd.asked) == before  # asked nothing to answer
     assert set(facts) == {cards.REST, cards.HERE}
     rest = facts[cards.REST]

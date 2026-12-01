@@ -16,7 +16,7 @@ from liminal_libs import internal  # noqa: E402 - after the skip, as each of the
 from liminal_libs.apps import App, asking  # noqa: E402
 from liminal_libs.machines import standins  # noqa: E402
 from liminal_libs.machines.plugin import MachinePlugin  # noqa: E402
-from plugin_platform_gocd import MACHINE, UNREAD, GocdPlugin  # noqa: E402
+from plugin_platform_gocd import MACHINE, SHOWN, TROUBLE, UNREAD, GocdPlugin  # noqa: E402
 from stand_ins import TOKEN, URL, FakeGocd, finder  # noqa: E402
 
 OPEN_READS = ("present", "status")  # the contract's own two: anyone's, and they ask GoCD nothing
@@ -94,8 +94,9 @@ def test_another_plugin_or_no_one_cannot_have_gocd_asked_and_the_page_can(attach
     assert said["ok"] and said["said"].startswith(f"GoCD 25.3.0 at {URL} · 4 pipelines")
     asked = len(web.asked)
     assert asked == 3 and web.asked[-1].header("authorization") == f"Bearer {TOKEN}"
-    for ask in (neighbour.wants, app.on_its_own, app.from_page):  # what the page read last, and still nothing asked
-        assert ask("status")["signedIn"] == "with GOCD_TOKEN" and ask("present") is True
+    for ask in (neighbour.wants, app.on_its_own, app.from_page):  # still nothing asked; the page alone sees it
+        assert ask("status").get("signedIn") == ("with GOCD_TOKEN" if ask == app.from_page else None)
+        assert ask("present") is True
     assert len(web.asked) == asked
 
 
@@ -112,10 +113,86 @@ def test_a_change_asked_from_the_page_reads_anew_and_no_one_else_has_it_asked(at
     assert len(web.asked) == asked and web.paused == {"website"}
     assert app.from_page("pause", "liminal-libs")["said"] == "Pipeline 'liminal-libs' paused successfully."
     assert [r.method for r in web.asked[asked:]] == ["POST", "GET", "GET", "GET"]
-    st = neighbour.wants("status")
+    st = app.from_page("status")  # what was read is the page's alone (0.2.1)
     paused = [r[0]["text"] if isinstance(r[0], dict) else r[0] for t in st["tables"] if t["title"] == "Pipelines"
               for r in t["rows"] if (r[3]["text"] if isinstance(r[3], dict) else r[3]) == "Paused"]
     assert "liminal-libs" in paused and len(web.asked) == asked + 4
+
+
+SAME = ("present", "valid", "why", "installed", "service", "url", "readAt", "actions", "onOpen")  # the page's
+READ = ("25.3.0", "liminal-libs", "website", "build-01", "new-agent")  # what GoCD answered
+READ_TABLES = ("Pipelines", "Agents")
+
+
+def facts_of(plugin, who):
+    """Its facts as `who` is given them (the platform reads them under the asker of its page's draw)."""
+    with asking.asking(who):
+        return plugin.api_facts()
+
+
+def test_what_it_read_is_shown_to_its_page_alone(attached):
+    """0.2.1 (the user, 2026-11-27: "Their read tables are shown only to the signed-in page"): once something of
+    GoCD's answered, the status of every asker but the page is the plain view: its address, GoCD's server as found
+    here, when it read, `present`, `valid` and `why` as the page's, its containers' own tables and forms, and nothing
+    GoCD answered (not its version, how you are signed in, a pipeline, an agent, a count, a change's form or its
+    words); its facts the same. Before a read the views are one."""
+    app, plugin, neighbour, web = attached
+    views = [ask("status") for ask in (app.from_page, neighbour.wants, app.on_its_own)]
+    assert views[0] == views[1] == views[2] and views[0]["summary"] == NOT_READ  # nothing read: one view
+    app.from_page("refresh")
+    page = app.from_page("status")
+    assert page["version"] and page["signedIn"] == "with GOCD_TOKEN" and table_rows(page, "Pipelines")
+    assert {f["id"] for f in page["forms"]} >= {"schedule", "pause"} and "25.3.0" in str(facts_of(plugin, asking.PAGE))
+    for ask, who in ((neighbour.wants, "neighbour"), (app.on_its_own, None)):
+        plain = ask("status")
+        assert {k: plain.get(k) for k in SAME} == {k: page.get(k) for k in SAME}
+        assert plain["summary"] == f"GoCD at {URL}: what Read again found is {SHOWN}"
+        assert "problem" not in plain and "note" not in plain
+        assert not {"version", "signedIn", "pipelines", "agents"} & set(plain)
+        read = [t for t in plain["tables"] if t["title"] in READ_TABLES]
+        assert len(read) == 2 and all(t["rows"] == [] and t["empty"] == f"What it read is {SHOWN}." and
+                                      "actions" not in t and t["note"] == f"at {URL}" for t in read)
+        assert [t for t in plain["tables"] if t["title"] not in READ_TABLES] == [
+            t for t in page["tables"] if t["title"] not in READ_TABLES]  # its containers' own
+        assert plain["forms"] == [f for f in page["forms"] if f["id"] not in ("schedule", "pause", "unpause")]
+        said = facts_of(plugin, who)
+        for word in READ:
+            assert word not in str(plain) and word not in str(said), word
+        assert "Requests" in str(said) and "Signed in" not in str(said)
+
+
+def table_rows(st, title):
+    return next(t["rows"] for t in st["tables"] if t["title"] == title)
+
+
+def test_a_refused_token_is_said_to_anyone_but_in_gocd_s_words_to_its_page_alone(attached):
+    app, plugin, neighbour, web = attached
+    web.token = "another"  # GoCD answers its version to anyone, then refuses the token set
+    app.from_page("refresh")
+    page, plain = app.from_page("status"), neighbour.wants("status")
+    assert page["note"] and plain["note"] == TROUBLE and page["note"] not in str(plain)
+    assert plain["valid"] is page["valid"] and plain["why"] == page["why"] and plain["present"] is page["present"]
+
+
+def test_where_nothing_answers_the_views_are_one():
+    web = FakeGocd(offline=True)
+    plugin = GocdPlugin(finder=finder(), transport=web)
+    app = Platform(log=lambda m: None, login=standins.login({"GOCD_TOKEN": TOKEN}))
+    app.attach(plugin)
+    try:
+        app.from_page("refresh")
+        assert app.from_page("status") == app.on_its_own("status")  # nothing of GoCD's in it: no one's to keep
+    finally:
+        app.detach(plugin.name)
+
+
+def test_its_page_reads_it_as_it_opens(attached):
+    """0.2.1 (the user, 2026-11-27: "read when you open their page, signed in (the page asks once)"): its status
+    names Read again as the hook its page asks once as a person signed in opens it (liminal-platform 0.42.2 gives it to
+    that page alone, and asks it as every hook is asked)."""
+    app, plugin, neighbour, web = attached
+    assert app.from_page("status")["onOpen"] == {"hook": "refresh"}
+    assert "refresh" in internal.page_only(MACHINE) and web.asked == []  # naming it reads nothing
 
 
 def test_its_own_code_is_not_an_ask(attached):

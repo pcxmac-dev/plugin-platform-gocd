@@ -23,12 +23,24 @@ who asked. The user's decision of 2026-11-26 for reads made with a key: "Page-on
   being read" page (a second Read again still waits 5 s at most, then says what was read last, or that GoCD is being
   read). A dashboard GoCD still builds says "Read again asks it once more" where it said "asked again at the next
   look".
-- Still so, and said in the README: what was read last is part of the status, which anyone here may ask (the platform
-  draws the page from it), as the cloud plugins' is.
 - Tests: `tests/test_who_asks.py` through the library's App (Read again and a change refused to another plugin and to
   no one, and read from the page; status and present asked by each of them before a read and after: nothing sent; no
   hook left undeclared); the status reading nothing a minute or a day after a read; a reading dropped for other
   settings; a read under way while a change is made kept by no one. Each part taken out once fails one of them.
+- Then the user's answers of 2026-11-27 (the review's second pass, 2026-11-30). **What was read is the page's
+  alone** ("Their read tables are shown only to the signed-in page"; until then what was read last was part of every
+  status): once something of GoCD's answered, the status carries its version, how you are signed in, the pipelines and
+  agents, the changes' forms and GoCD's words only when it is asked as the page, which liminal-platform 0.42.2 does for
+  a person its login shows signed in. Any other asker is given the plain view: its address, GoCD's server as found
+  here, when it read, `present`, `valid` and `why` as the page's (the platform attaches and lets go by the last status
+  it read, whoever asked), its containers' own tables and forms, the two tables without rows, a problem said without
+  GoCD's words; its API facts the same (no version, no sign-in, no notes or trouble in GoCD's words). Before a read,
+  and where nothing of GoCD's answered, the two are one. **Its page reads GoCD as you open it** ("read when you open
+  their page, signed in (the page asks once)"): the status names Read again as its `onOpen`. On a platform before
+  0.42.2 every status is asked as no one: its page shows the plain view and reads nothing as it opens. Tests:
+  `tests/test_who_asks.py` (the page's view and the plain one, before a read and after, by each asker; a refused
+  token; nothing answering; its onOpen), and `tests/test_plugin.py` reads as the page; each part taken out once fails
+  one of them (13 of 13).
 
 ## 0.2.0 (2026-11-25)
 

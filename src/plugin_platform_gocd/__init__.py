@@ -35,7 +35,17 @@ and no thread between asks, and forgets what it read when detached.
 are installed, started, stopped, updated and removed only as containers, through the container plugin you pick, in its
 plans you approve on the page (recipe.py). Its sign-in is seeded before the first start (a hash of GOCD_ADMIN_PASSWORD,
 never the password); it runs on this PC alone until that sign-in answers, then Expose… opens it to your network. Its
-data sharing with its makers is switched off once it answers. A GoCD you installed yourself is still found and read."""
+data sharing with its makers is switched off once it answers. A GoCD you installed yourself is still found and read.
+
+What it read is the page's alone (0.2.1, the user's answers of 2026-11-27: "Their read tables are shown only to the
+signed-in page", and "read when you open their page, signed in (the page asks once)"). Once something of GoCD's
+answered, the status carries its version, how you are signed in, the pipelines and agents, the changes' forms and
+GoCD's words only when it is asked as the page: liminal-platform 0.42.2 asks so for a person its login shows signed in.
+Anyone else (another plugin, a program on this machine, a browser no one is signed in at) is given the plain view: its
+address, GoCD's server as found here, when it read, `present`, `valid` and `why` as the page's, its containers' own
+tables and forms, and nothing GoCD answered; its facts the same. Its status says `onOpen` (Read again), so the page asks
+it once each time a person signed in opens it. A platform before 0.42.2 asks every status as no one: its page shows the
+plain view there, and asks nothing as it opens."""
 from __future__ import annotations
 
 import threading
@@ -45,6 +55,7 @@ from datetime import datetime, timezone
 
 import base64
 
+from liminal_libs.apps import asking
 from liminal_libs.instances import Refusal
 from liminal_libs.machines.containedservice import ContainedService, Pace
 from liminal_libs.machines.endpoint import Endpoint, EndpointError
@@ -63,6 +74,15 @@ ASKS = "Read again asks GoCD"  # why its tables are empty before any read
 ROWS = 200  # a table's rows at most
 CAUSE = "paused from Liminal's platform"  # a pause's cause when none is given
 TRIGGERED = "triggered by "  # how GoCD's dashboard says who started a run: "Triggered by changes", "Triggered by admin"
+SHOWN = "shown on its page to a person signed in"  # what it read, for anyone but that page (0.2.1)
+TROUBLE = f"the last read did not go through whole: what GoCD answered is {SHOWN}"
+ON_OPEN = {"hook": "refresh"}  # asked by the page once as a person signed in opens it (liminal-platform 0.42.2)
+
+
+def for_the_page() -> bool:
+    """Whether the one asking is the plugin's page, a person signed in there (liminal-platform 0.42.2 asks a status so
+    only for a person its login shows): what was read is given to it alone (0.2.1)."""
+    return asking.asker() == asking.PAGE
 
 
 def cell(text, sub=None):
@@ -454,7 +474,9 @@ class GocdPlugin(ContainedService):
         out.update(self._facts(r))
         out["tables"] = self._tables(r)
         out["forms"] = self._forms(r)
+        read = (len(out["tables"]), len(out["forms"]))  # its first tables and forms: what was read (its containers' after)
         out["actions"] = [{"hook": "refresh", "args": [], "title": "Read again", "note": "asks GoCD now"}]
+        out["onOpen"] = dict(ON_OPEN)
         if self.app is not None:  # where it can run, asked of the container plugins through its app
             svc = self.service_status()
             out["tables"] += svc.get("tables") or []
@@ -462,6 +484,26 @@ class GocdPlugin(ContainedService):
         trouble = ([x for x in (r.pipelines_trouble, r.agents_trouble) if x] + list(r.problems)) if r.let_in else []
         if trouble:
             out["problem"] = "; ".join(trouble)
+        return out if not r.answered or for_the_page() else self._plain(out, *read)
+
+    @staticmethod
+    def _plain(page: dict, tables: int, forms: int) -> dict:
+        """The status for anyone but its page once something of GoCD's answered (0.2.1; the user, 2026-11-27: "Their
+        read tables are shown only to the signed-in page"): its address, GoCD's server as found here and when it read;
+        `present`, `valid` and `why` are the page's own (the platform attaches and lets go by whatever status it read
+        last, whoever asked), its containers' own tables and forms stay, and nothing GoCD answered is in it: not its
+        version, how you are signed in, a pipeline, an agent, a count, a change's form or its words. Before a read, and
+        where nothing of GoCD's answered, the page's view holds nothing of GoCD, and is given to everyone."""
+        out = {k: page[k] for k in ("present", "valid", "why", "installed", "service", "url", "readAt", "actions",
+                                    "onOpen") if k in page}
+        at = f"at {page.get('url', '')}"
+        hidden = [{**{k: v for k, v in t.items() if k != "actions"}, "note": at, "rows": [],
+                   "empty": f"What it read is {SHOWN}."} for t in page["tables"][:tables]]
+        out.update({"summary": f"GoCD {at}: what Read again found is {SHOWN}",
+                    "tables": [*hidden, *page["tables"][tables:]], "forms": page["forms"][forms:]})
+        for key in ("note", "problem"):
+            if page.get(key):
+                out[key] = TROUBLE
         return out
 
     def refresh(self) -> dict:
@@ -506,18 +548,20 @@ class GocdPlugin(ContainedService):
             return {}
         out: dict[str, dict[str, str]] = {}
         facts: dict[str, str] = {}
+        page = for_the_page()  # 0.2.1: its version, how you are signed in and GoCD's words for its page alone
         if r is not None:
-            facts["Server"] = (f"GoCD {version_words(r.version)} at {r.url}" if r.version else
-                               f"not read at {r.url or 'no address'}")
-            facts["Signed in"] = self._signed_in(r)
-            facts["Read"] = f"{clock(r.when)} (Read again reads anew)"
+            facts["Server"] = (f"GoCD {version_words(r.version)} at {r.url}" if r.version and page else
+                               f"at {r.url or 'no address'}" if r.version else f"not read at {r.url or 'no address'}")
+            if page:
+                facts["Signed in"] = self._signed_in(r)
+            facts["Read"] = f"{clock(r.when)} (Read again reads anew)" + ("" if page else f": what it found is {SHOWN}")
             facts["API versions asked"] = ", ".join(f"{api} v{n}" for api, n in VERSIONS.items())
-            for api, header, value in r.notes:
+            for api, header, value in r.notes if page else ():
                 facts[f"{api}: {header}"] = value
         if s.requests:
             facts["Requests"] = f"{s.requests:,} made" + (f", {s.failed:,} failed" if s.failed else "")
             facts["Last answer"] = s.last
-            if s.trouble:
+            if s.trouble and page:
                 facts["Last trouble"] = s.trouble
         out[cards.REST] = facts
         if r is not None:

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 import pytest
 
 import plugin_platform_gocd
-from liminal_libs.apps import EnvironmentLogin
+from liminal_libs.apps import EnvironmentLogin, asking
 from plugin_platform_gocd import UNREAD, GocdPlugin, local, settings, triggered
 from plugin_platform_gocd.server import GocdError, Server
 from stand_ins import TOKEN, URL, Clock, FakeGocd, Held, Request, finder, plugin, raising
@@ -29,6 +29,14 @@ NOT_LISTENING = "GET /go/api/version: nothing listens at 127.0.0.1:8153"
 BUILDING = {"message": "Dashboard is being processed, this may take a few seconds. Please check back later."}
 READ_AGAIN = {"hook": "refresh", "args": [], "title": "Read again", "note": "asks GoCD now"}
 NOT_READ = f"GoCD at {URL}: {UNREAD}"  # the summary before any read
+
+
+@pytest.fixture(autouse=True)
+def as_its_page():
+    """Every test here reads the plugin as its page does (0.2.1: what was read is the page's alone; who is given what
+    is test_who_asks.py's)."""
+    with asking.asking(asking.PAGE):
+        yield
 
 
 def shown(p) -> dict:
@@ -587,7 +595,7 @@ def test_a_read_under_way_holds_up_no_other_asker(monkeypatch):
     try:
         assert gocd.reached.wait(10)
         asked = len(gocd.asked)
-        assert aside(p.status) == first  # at once, what was read last
+        assert aside(asking.handed(p.status)) == first  # at once, what was read last (its page's asker carried over)
         again = aside(p.refresh)
         assert again is not None and again["said"] == first["summary"]  # after AWAIT_S, what was read last
         assert len(gocd.asked) == asked
